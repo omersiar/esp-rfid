@@ -1,8 +1,10 @@
-# ESP RFID - Access Control with ESP8266, RC522 PN532 Wiegand RDM6300
+# ESP RFID - Access Control with ESP32, RC522 PN532 Wiegand RDM6300
 
 [![Chat at https://gitter.im/esp-rfid/Lobby](https://badges.gitter.im/esp-rfid.svg)](https://gitter.im/esp-rfid/Lobby) [![Backers on Open Collective](https://opencollective.com/esp-rfid/backers/badge.svg)](#backers) [![Sponsors on Open Collective](https://opencollective.com/esp-rfid/sponsors/badge.svg)](#sponsors)
 
-Access Control system using a cheap MFRC522, PN532 RFID, RDM6300 readers or Wiegand RFID readers and Espressif's ESP8266 Microcontroller. 
+Access Control system using a cheap MFRC522, PN532 RFID, RDM6300 readers or Wiegand RFID readers and Espressif's ESP32 Microcontroller.
+
+> This is an ESP32 port of [esp-rfid](https://github.com/esprfid/esp-rfid), which was written for the ESP8266. See [Porting notes](#porting-notes-esp8266--esp32) for what changed.
 
 ![Showcase Gif](https://raw.githubusercontent.com/esprfid/esp-rfid/stable/demo/showcase.gif)[![Board](https://raw.githubusercontent.com/esprfid/esp-rfid/stable/demo/board.jpg)](https://www.tindie.com/products/nardev/esp-rfid-relay-blue-board/)
 
@@ -61,7 +63,7 @@ This project still in its development phase. New features (and also bugs) are in
 ### Hardware
 * [Official ESP-RFID Relay Board](https://www.tindie.com/products/nardev/esp-rfid-relay-blue-board/)
 or
-* An ESP8266 module or a development board like **WeMos D1 mini** or **NodeMcu 1.0** with at least **32Mbit Flash (equals to 4MBytes)** (ESP32 is not supported for now)
+* An ESP32 module or development board (ESP32-WROOM-32 based, e.g. **ESP32 DevKitC**, **NodeMCU-32S**, **DOIT ESP32 DEVKIT V1**) with at least **4MBytes Flash**. The original ESP8266 boards (and the official ESP8266 relay board) are not supported by this port.
 * A MFRC522 RFID PCD Module or PN532 NFC Reader Module or RDM6300 125KHz RFID Module Wiegand based RFID reader
 * A Relay Module (or you can build your own circuit)
 * n quantity of Mifare Classic 1KB (recommended due to available code base) PICCs (RFID Tags) equivalent to User Number
@@ -72,7 +74,15 @@ or
 Download compiled binaries from GitHub Releases page
 https://github.com/esprfid/esp-rfid/releases
 
-On Windows you can use **"flash.bat"**, it will ask you which COM port that ESP is connected and then flashes it. You can use any flashing tool and do the flashing manually. The flashing process itself has been described at numerous places on Internet.
+Each build produces two images in `/bin`:
+
+* `generic-full.bin` – bootloader, partition table and firmware in one file. Use this for the **first flash** of a blank ESP32, written at address `0x0`:
+  ```
+  esptool.py --chip esp32 --baud 921600 write_flash 0x0 generic-full.bin
+  ```
+* `generic.bin` – firmware only. Use this for **updates through the web UI** (Settings → Update), or flash it at `0x10000` on a board that already runs esp-rfid.
+
+On Windows you can use **"flash.bat"** (it needs `esptool` installed with `pip install esptool`). It asks which COM port the ESP32 is connected to and then flashes it. Any other ESP32 flashing tool (e.g. Espressif's Flash Download Tool or the web-based ESP Web Flasher) works too.
 
 #### Building With PlatformIO
 
@@ -81,8 +91,8 @@ The build environment is based on [PlatformIO](http://platformio.org). Follow th
 ```
 sudo pip install -U pip setuptools
 sudo pip install -U platformio
-git clone https://github.com/esprfid/esp-rfid.git
-cd esp-rfid
+git clone https://github.com/gridstorm/esp32-rfid.git
+cd esp32-rfid
 platformio run
 ```
 
@@ -91,7 +101,8 @@ When you run ```platformio run``` for the first time, it will download the toolc
 ##### Useful commands:
 
 * ```platformio run``` - process/build all targets
-* ```platformio run -e generic -t upload``` - process/build and flash just the ESP12e target (the NodeMcu v2)
+* ```platformio run -e generic -t upload``` - process/build and flash the generic ESP32 (esp32dev) target
+* ```platformio run -e debug -t upload -t monitor``` - flash the debug build and open the serial monitor (with the ESP32 exception decoder)
 * ```platformio run -t clean``` - clean project (remove compiled files)
 
 The resulting (built) image(s) can be found in the directory ```/bin``` created during the build process.
@@ -105,20 +116,40 @@ If you want to modify the code, you can read more info in the [CONTRIBUTING](./C
 
 The following table shows the typical pin layout used for connecting readers hardware to ESP:
 
-| ESP8266 | NodeMcu/WeMos | Wiegand | PN532         | MFRC522 | RDM6300 |
-|--------:|:-------------:|:-------:|:-------------:|:-------:|:-------:|
-| GPIO-16 | D0            |         | SS (Wemos D1) | SDA/SS  |         |
-| GPIO-15 | D8            |         |               | SDA/SS  |         |
-| GPIO-13 | D7            | D0      | MOSI          | MOSI    |         |
-| GPIO-12 | D6            | D1      | MISO          | MISO    |         |
-| GPIO-14 | D5            |         | SCK           | SCK     |         |
-| GPIO-04 | D2            |         |               |         | TX      |
-| GPIO-05 | D1            |         | SS            |         |         |
+| ESP32   | Wiegand | PN532 | MFRC522 | RDM6300 | Relay |
+|--------:|:-------:|:-----:|:-------:|:-------:|:-----:|
+| GPIO-05 |         | SS    | SDA/SS  |         |       |
+| GPIO-18 |         | SCK   | SCK     |         |       |
+| GPIO-19 |         | MISO  | MISO    |         |       |
+| GPIO-23 |         | MOSI  | MOSI    |         |       |
+| GPIO-25 | D0      |       |         |         |       |
+| GPIO-26 | D1      |       |         |         |       |
+| GPIO-16 |         |       |         | TX      |       |
+| GPIO-04 |         |       |         |         | IN    |
 
-For Wiegand based readers, you can configure D0 and D1 pins via settings page. By default, D0 is GPIO-4 and D1 is GPIO-5
+MFRC522 and PN532 use the ESP32's default VSPI pins (SCK 18, MISO 19, MOSI 23). The SS pin, Wiegand D0/D1, the RDM6300 pin and all other I/O can be changed on the settings page. The RDM6300 is read through hardware UART2, so any input-capable pin can be used.
+
+Things to keep in mind when choosing ESP32 pins:
+
+* **The ESP32 is a 3.3V part and its pins are not 5V tolerant.** Many Wiegand readers output 5V on D0/D1 and the RDM6300 TX line is 5V, so use a level shifter or a voltage divider.
+* GPIO 34, 35, 36 and 39 are input only and have no internal pull-ups. They can be used for Wiegand, RDM6300, door status and doorbell, but need external pull-up resistors where the signal is open-collector.
+* GPIO 6–11 are connected to the flash chip and must not be used (they are not offered in the UI).
+* GPIO 0, 2, 5, 12 and 15 are strapping pins. In particular GPIO 12 must be low at boot or the ESP32 will not start, so avoid putting a pull-up on it.
+* On ESP32-WROVER modules GPIO 16 and 17 are used by the PSRAM; pick another RDM6300 pin there.
+
+### Porting notes (ESP8266 → ESP32)
+
+* Built with PlatformIO `espressif32` (Arduino-ESP32 core 2.0.x), board `esp32dev`, default 4MB partition table (two 1.25MB OTA slots + ~1.4MB data).
+* **Filesystem:** SPIFFS was replaced by **LittleFS**. Users are stored in the `/P` folder as before. Settings and users from an ESP8266 device cannot be carried over directly, so use *Backup* in the web UI on the old device and *Restore* on the new one.
+* **WiFi:** the ESP8266 WiFi event handlers were replaced by ESP32 `WiFi.onEvent()` callbacks, and network scanning uses the ESP32 async scan.
+* **RDM6300:** reads through hardware UART2 instead of `SoftwareSerial`.
+* **Readers:** the MFRC522 uses the hardware VSPI bus, and the PN532 uses software SPI on the same pins (18/19/23). Default SS is GPIO 5.
+* **OTA update:** uses the ESP32 `Update` library and the second OTA partition.
+* **Time:** NTP is started with `configTzTime()` using the POSIX timezone string from the settings.
+* **Web UI:** the GPIO dropdowns now list ESP32 pins.
 
 ### Steps
-* First, flash firmware (you can use /bin/flash.bat on Windows) to your ESP either using Arduino IDE or with your favourite flash tool
+* First, flash `generic-full.bin` at `0x0` (you can use /bin/flash.bat on Windows), or build and upload with PlatformIO
 * (optional) Fire up your serial monitor to get informed
 * Search for Wireless Network "esp-rfid-xxxxxx" and connect to it (It should be an open network and does not require password)
 * Open your browser and visit either "http://192.168.4.1" or "http://esp-rfid.local" (.local needs Bonjour installed on your computer).

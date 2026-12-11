@@ -76,7 +76,7 @@ void processWsMessage(WsMessage *incomingMessage)
 			{
 				len++;
 			}
-			f.write(incomingMessage->serializedMessage, len);
+			f.write((const uint8_t *)incomingMessage->serializedMessage, len);
 			f.close();
 			shouldReboot = true;
 			writeEvent("INFO", "sys", "Config stored in the filesystem", String(len) + " bytes");
