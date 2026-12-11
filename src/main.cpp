@@ -25,12 +25,15 @@ SOFTWARE.
 #define VERSION "2.0.0"
 
 #include "Arduino.h"
-#include <ESP8266WiFi.h>
+#include <WiFi.h>
 #include <SPI.h>
-#include <ESP8266mDNS.h>
 #include <ArduinoJson.h>
 #include <FS.h>
-#include <ESPAsyncTCP.h>
+#include <LittleFS.h>
+#include <Update.h>
+#include <vector>
+#include <functional>
+#include <AsyncTCP.h>
 #include <ESPAsyncWebServer.h>
 #include <TimeLib.h>
 #include <Ticker.h>
@@ -46,13 +49,13 @@ Config config;
 #include "PN532.h"
 #include <Wiegand.h>
 #include "rfid125kHz.h"
-#include <SoftwareSerial.h>
 
 MFRC522 mfrc522 = MFRC522();
 PN532 pn532;
 WIEGAND wg;
 RFID_Reader RFIDr;
-SoftwareSerial *rdm6300SwSerial = NULL;
+// The ESP32 has spare hardware UARTs, so the RDM6300 uses UART2 instead of SoftwareSerial
+HardwareSerial *rdm6300Serial = NULL;
 
 // relay specific variables
 bool activateRelay[MAX_NUM_RELAYS] = {false, false, false, false};
@@ -71,8 +74,6 @@ bool deactivateRelay[MAX_NUM_RELAYS] = {false, false, false, false};
 AsyncMqttClient mqttClient;
 Ticker mqttReconnectTimer;
 Ticker wifiReconnectTimer;
-Ticker wsMessageTicker;
-WiFiEventHandler wifiDisconnectHandler, wifiConnectHandler, wifiOnStationModeGotIPHandler;
 Bounce openLockButton;
 
 AsyncWebServer server(80);
@@ -89,6 +90,7 @@ unsigned long cooldown = 0;
 unsigned long currentMillis = 0;
 unsigned long deltaTime = 0;
 bool doEnableWifi = false;
+bool wifiScanPending = false;
 bool formatreq = false;
 const char *httpUsername = "admin";
 unsigned long keyTimer = 0;
@@ -122,7 +124,7 @@ unsigned long wiFiUptimeMillis = 0;
 #include "door.esp"
 #include "doorbell.esp"
 
-void ICACHE_FLASH_ATTR setup()
+void setup()
 {
 #ifdef DEBUG
 	Serial.begin(115200);
@@ -131,30 +133,14 @@ void ICACHE_FLASH_ATTR setup()
 	Serial.print(F("[ INFO ] ESP RFID v"));
 	Serial.println(VERSION);
 
-	uint32_t realSize = ESP.getFlashChipRealSize();
-	uint32_t ideSize = ESP.getFlashChipSize();
-	FlashMode_t ideMode = ESP.getFlashChipMode();
-	Serial.printf("Flash real id:   %08X\n", ESP.getFlashChipId());
-	Serial.printf("Flash real size: %u\n\n", realSize);
-	Serial.printf("Flash ide  size: %u\n", ideSize);
-	Serial.printf("Flash ide speed: %u\n", ESP.getFlashChipSpeed());
-	Serial.printf("Flash ide mode:  %s\n", (ideMode == FM_QIO ? "QIO" : ideMode == FM_QOUT ? "QOUT"
-																	: ideMode == FM_DIO	   ? "DIO"
-																	: ideMode == FM_DOUT   ? "DOUT"
-																						   : "UNKNOWN"));
-	if (ideSize != realSize)
-	{
-		Serial.println("Flash Chip configuration wrong!\n");
-	}
-	else
-	{
-		Serial.println("Flash Chip configuration ok.\n");
-	}
+	Serial.printf("[ INFO ] Chip: %s rev %d, %d core(s) @ %u MHz\n", ESP.getChipModel(), ESP.getChipRevision(), ESP.getChipCores(), ESP.getCpuFreqMHz());
+	Serial.printf("[ INFO ] Flash size: %u bytes, speed: %u Hz\n", ESP.getFlashChipSize(), ESP.getFlashChipSpeed());
+	Serial.printf("[ INFO ] Free heap: %u bytes\n", ESP.getFreeHeap());
 #endif
 
-	if (!SPIFFS.begin())
+	if (!LittleFS.begin())
 	{
-		if (SPIFFS.format())
+		if (LittleFS.format() && LittleFS.begin())
 		{
 			writeEvent("WARN", "sys", "Filesystem formatted", "");
 		}
@@ -166,6 +152,11 @@ void ICACHE_FLASH_ATTR setup()
 #endif
 		}
 	}
+	// LittleFS has real directories (unlike SPIFFS), so the user folder must exist
+	if (!LittleFS.exists("/P"))
+	{
+		LittleFS.mkdir("/P");
+	}
 
 	bool configured = false;
 	configured = loadConfiguration(config);
@@ -175,7 +166,7 @@ void ICACHE_FLASH_ATTR setup()
 	writeEvent("INFO", "sys", "System setup completed, running", "");
 }
 
-void ICACHE_RAM_ATTR loop()
+void loop()
 {
 	currentMillis = millis();
 	deltaTime = currentMillis - previousLoopMillis;
@@ -271,9 +262,9 @@ void ICACHE_RAM_ATTR loop()
 #ifdef DEBUG
 		Serial.println(F("[ WARN ] Factory reset initiated..."));
 #endif
-		SPIFFS.end();
+		LittleFS.end();
 		ws.enable(false);
-		SPIFFS.format();
+		LittleFS.format();
 		ESP.restart();
 	}
 
@@ -286,7 +277,7 @@ void ICACHE_RAM_ATTR loop()
 	if (shouldReboot)
 	{
 		writeEvent("INFO", "sys", "System is going to reboot", "");
-		SPIFFS.end();
+		LittleFS.end();
 		ESP.restart();
 	}
 
@@ -327,6 +318,22 @@ void ICACHE_RAM_ATTR loop()
 	}
 
 	processWsQueue();
+	processDeferredTasks();
+
+	if (wifiScanPending)
+	{
+		int16_t networksFound = WiFi.scanComplete();
+		if (networksFound >= 0)
+		{
+			wifiScanPending = false;
+			printScanResult(networksFound);
+		}
+		else if (networksFound == WIFI_SCAN_FAILED)
+		{
+			wifiScanPending = false;
+			WiFi.scanDelete();
+		}
+	}
 
 	// clean unused websockets
 	ws.cleanupClients();

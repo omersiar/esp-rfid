@@ -62,7 +62,7 @@ void wiegandRead()
 			Serial.println(uid);
 #endif
 
-			File f = SPIFFS.open("/P/" + uid, "r");
+			File f = LittleFS.open("/P/" + uid, "r");
 			// user exists, we should wait for pincode
 			if (f)
 			{
@@ -170,9 +170,9 @@ void pn532Read()
  */
 void genericRead()
 {
-	while (rdm6300SwSerial->available() > 0)
+	while (rdm6300Serial->available() > 0)
 	{
-		char read = rdm6300SwSerial->read();
+		char read = rdm6300Serial->read();
 		RFIDr.rfidSerial(read);
 	}
 	if (RFIDr.Available())
@@ -336,7 +336,7 @@ void rfidProcess()
 	}
 
 	/* Each user has a file named after the RFID UID */
-	File f = SPIFFS.open("/P/" + uid, "r");
+	File f = LittleFS.open("/P/" + uid, "r");
 
 	/*
 	 *  If the file was not found then this is an unknown user, so no more
@@ -347,7 +347,7 @@ void rfidProcess()
 	if (!f)
 	{
 		/* Test to see if there was a uid in v1 format */
-		f = SPIFFS.open("/P/" + v1uid, "r");
+		f = LittleFS.open("/P/" + v1uid, "r");
 		if (!f)
 		{
 			processingState = unknown;
@@ -604,7 +604,7 @@ void rfidLoop()
 }
 
 #ifdef DEBUG
-void ICACHE_FLASH_ATTR ShowMFRC522ReaderDetails()
+void ShowMFRC522ReaderDetails()
 {
 	// Get the MFRC522 software version
 	byte v = mfrc522.PCD_ReadRegister(mfrc522.VersionReg);
@@ -627,13 +627,13 @@ void ICACHE_FLASH_ATTR ShowMFRC522ReaderDetails()
 }
 #endif
 
-void ICACHE_FLASH_ATTR setupWiegandReader(int d0, int d1, bool removeParityBits)
+void setupWiegandReader(int d0, int d1, bool removeParityBits)
 {
 	wg.begin(d0, d1, removeParityBits);
 	rfidState = waitingRfid;
 }
 
-void ICACHE_FLASH_ATTR setupMFRC522Reader(int rfidss, int rfidgain)
+void setupMFRC522Reader(int rfidss, int rfidgain)
 {
 	SPI.begin();						 // MFRC522 Hardware uses SPI protocol
 	mfrc522.PCD_Init(rfidss, UINT8_MAX); // Initialize MFRC522 Hardware
@@ -649,10 +649,11 @@ void ICACHE_FLASH_ATTR setupMFRC522Reader(int rfidss, int rfidgain)
 #endif
 }
 
-void ICACHE_FLASH_ATTR setupPN532Reader(int rfidss)
+void setupPN532Reader(int rfidss)
 {
 	// init controller
-	pn532.InitSoftwareSPI(14, 12, 13, rfidss, 0);
+	// software SPI on the ESP32 default VSPI pins (SCK 18, MISO 19, MOSI 23 on most boards)
+	pn532.InitSoftwareSPI(SCK, MISO, MOSI, rfidss, 0);
 	do
 	{ // pseudo loop (just used for aborting with break;)
 		// Reset the PN532
@@ -683,9 +684,11 @@ void ICACHE_FLASH_ATTR setupPN532Reader(int rfidss)
 	} while (false);
 }
 
-void ICACHE_FLASH_ATTR setupRDM6300Reader(int rmd6300TxPin)
+void setupRDM6300Reader(int rmd6300TxPin)
 {
-	rdm6300SwSerial = new SoftwareSerial(rmd6300TxPin, -1);
-	rdm6300SwSerial->begin(RDM6300_BAUDRATE);
-	rdm6300SwSerial->setTimeout(RDM6300_READ_TIMEOUT);
+	// The RDM6300 only transmits, so only an RX pin is needed. UART2 can be routed to any
+	// input-capable GPIO through the ESP32 GPIO matrix.
+	rdm6300Serial = &Serial2;
+	rdm6300Serial->begin(RDM6300_BAUDRATE, SERIAL_8N1, rmd6300TxPin, -1);
+	rdm6300Serial->setTimeout(RDM6300_READ_TIMEOUT);
 }

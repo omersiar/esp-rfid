@@ -1,6 +1,6 @@
-bool ICACHE_FLASH_ATTR loadConfiguration(Config &config)
+bool loadConfiguration(Config &config)
 {
-	File configFile = SPIFFS.open("/config.json", "r");
+	File configFile = LittleFS.open("/config.json", "r");
 	if (!configFile)
 	{
 #ifdef DEBUG
@@ -140,7 +140,7 @@ bool ICACHE_FLASH_ATTR loadConfiguration(Config &config)
 	}
 	else if (config.readertype == READER_MFRC522 || config.readertype == READER_MFRC522_RDM6300)
 	{
-		rfidss = 15;
+		rfidss = SS; // default VSPI chip select (GPIO5 on most ESP32 boards)
 		if (hardware.containsKey("sspin"))
 		{
 			rfidss = hardware["sspin"];
@@ -199,12 +199,19 @@ bool ICACHE_FLASH_ATTR loadConfiguration(Config &config)
 	}
 	if (ntp.containsKey("tzinfo"))
 	{
-		config.tzInfo = (char *) malloc(strlen(ntp["tzinfo"]) * sizeof(char));
 		config.tzInfo = strdup(ntp["tzinfo"]);
 	}
-	configTime(0, 0, config.ntpServer);
 	// See https://github.com/nayarsystems/posix_tz_db/blob/master/zones.csv for Timezone codes for your region
-	setenv("TZ", config.tzInfo, 1);
+	if (config.ntpServer != NULL && strlen(config.ntpServer) > 0)
+	{
+		// starts SNTP and applies the timezone (calls tzset() for us)
+		configTzTime(config.tzInfo, config.ntpServer);
+	}
+	else
+	{
+		setenv("TZ", config.tzInfo, 1);
+		tzset();
+	}
 
 	config.activateTime[0] = hardware["rtime"];
 	config.lockType[0] = hardware["ltype"];

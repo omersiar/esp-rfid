@@ -18,8 +18,9 @@ src/websrc/gzipped
 src/websrc/process
 
 bin/generic.bin
-bin/forV2Board.bin
+bin/generic-full.bin
 bin/debug.bin
+bin/debug-full.bin
 
 # node js
 

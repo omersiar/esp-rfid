@@ -153,16 +153,29 @@
             <label class="col-xs-3">Pin D0<i style="margin-left: 10px;" class="glyphicon glyphicon-info-sign" aria-hidden="true" data-toggle="popover" data-trigger="hover" data-placement="right" data-content="Choose Wiegand D0 pin."></i></label>
             <span class="col-xs-9 col-md-5">
                   <select class="form-control input-sm" id="wg0pin">
-                    <option value="0">GPIO-0</option>
-                    <option value="1">GPIO-1</option>
-                    <option value="2">GPIO-2</option>
-                    <option selected="selected" value="4">GPIO-4</option>
-                    <option value="5">GPIO-5</option>
-                    <option value="12">GPIO-12</option>
+                    <option value="2">GPIO-2 (LED_BUILTIN)</option>
+                    <option value="4">GPIO-4</option>
+                    <option value="5">GPIO-5 (VSPI SS)</option>
+                    <option value="12">GPIO-12 (strapping, keep low at boot)</option>
                     <option value="13">GPIO-13</option>
                     <option value="14">GPIO-14</option>
-                    <option value="15">GPIO-15</option>
-                    <option value="16">GPIO-16</option>
+                    <option value="15">GPIO-15 (strapping)</option>
+                    <option value="16">GPIO-16 (UART2 RX)</option>
+                    <option value="17">GPIO-17 (UART2 TX)</option>
+                    <option value="18">GPIO-18 (VSPI SCK)</option>
+                    <option value="19">GPIO-19 (VSPI MISO)</option>
+                    <option value="21">GPIO-21</option>
+                    <option value="22">GPIO-22</option>
+                    <option value="23">GPIO-23 (VSPI MOSI)</option>
+                    <option selected="selected" value="25">GPIO-25</option>
+                    <option value="26">GPIO-26</option>
+                    <option value="27">GPIO-27</option>
+                    <option value="32">GPIO-32</option>
+                    <option value="33">GPIO-33</option>
+                    <option value="34">GPIO-34 (input only)</option>
+                    <option value="35">GPIO-35 (input only)</option>
+                    <option value="36">GPIO-36 (input only, VP)</option>
+                    <option value="39">GPIO-39 (input only, VN)</option>
                   </select>
                 </span>
         </div>
@@ -170,16 +183,29 @@
             <label class="col-xs-3">Pin D1<i style="margin-left: 10px;" class="glyphicon glyphicon-info-sign" aria-hidden="true" data-toggle="popover" data-trigger="hover" data-placement="right" data-content="Choose Wiegand D1 pin."></i></label>
             <span class="col-xs-9 col-md-5">
                   <select class="form-control input-sm" id="wg1pin">
-                    <option value="0">GPIO-0</option>
-                    <option value="1">GPIO-1</option>
-                    <option value="2">GPIO-2</option>
+                    <option value="2">GPIO-2 (LED_BUILTIN)</option>
                     <option value="4">GPIO-4</option>
-                    <option selected="selected" value="5">GPIO-5</option>
-                    <option value="12">GPIO-12</option>
+                    <option value="5">GPIO-5 (VSPI SS)</option>
+                    <option value="12">GPIO-12 (strapping, keep low at boot)</option>
                     <option value="13">GPIO-13</option>
                     <option value="14">GPIO-14</option>
-                    <option value="15">GPIO-15</option>
-                    <option value="16">GPIO-16</option>
+                    <option value="15">GPIO-15 (strapping)</option>
+                    <option value="16">GPIO-16 (UART2 RX)</option>
+                    <option value="17">GPIO-17 (UART2 TX)</option>
+                    <option value="18">GPIO-18 (VSPI SCK)</option>
+                    <option value="19">GPIO-19 (VSPI MISO)</option>
+                    <option value="21">GPIO-21</option>
+                    <option value="22">GPIO-22</option>
+                    <option value="23">GPIO-23 (VSPI MOSI)</option>
+                    <option value="25">GPIO-25</option>
+                    <option selected="selected" value="26">GPIO-26</option>
+                    <option value="27">GPIO-27</option>
+                    <option value="32">GPIO-32</option>
+                    <option value="33">GPIO-33</option>
+                    <option value="34">GPIO-34 (input only)</option>
+                    <option value="35">GPIO-35 (input only)</option>
+                    <option value="36">GPIO-36 (input only, VP)</option>
+                    <option value="39">GPIO-39 (input only, VN)</option>
                   </select>
                 </span>
         </div>
@@ -224,16 +250,29 @@
             <label class="col-xs-3">RDM6300 TX pin<i style="margin-left: 10px;" class="glyphicon glyphicon-info-sign" aria-hidden="true" data-toggle="popover" data-trigger="hover" data-placement="right" data-content="Choose which ESP pin is connected to RDM6300 TX pin"></i></label>
             <span class="col-xs-9 col-md-5">
                   <select class="form-control input-sm" id="rdm6300pin">
-                    <option value="0">GPIO-0</option>
-                    <option value="1">GPIO-1</option>
-                    <option value="2">GPIO-2</option>
-                    <option selected="selected" value="4">GPIO-4</option>
-                    <option value="5">GPIO-5</option>
-                    <option value="12">GPIO-12</option>
+                    <option value="2">GPIO-2 (LED_BUILTIN)</option>
+                    <option value="4">GPIO-4</option>
+                    <option value="5">GPIO-5 (VSPI SS)</option>
+                    <option value="12">GPIO-12 (strapping, keep low at boot)</option>
                     <option value="13">GPIO-13</option>
                     <option value="14">GPIO-14</option>
-                    <option value="15">GPIO-15</option>
-                    <option value="16">GPIO-16</option>
+                    <option value="15">GPIO-15 (strapping)</option>
+                    <option selected="selected" value="16">GPIO-16 (UART2 RX)</option>
+                    <option value="17">GPIO-17 (UART2 TX)</option>
+                    <option value="18">GPIO-18 (VSPI SCK)</option>
+                    <option value="19">GPIO-19 (VSPI MISO)</option>
+                    <option value="21">GPIO-21</option>
+                    <option value="22">GPIO-22</option>
+                    <option value="23">GPIO-23 (VSPI MOSI)</option>
+                    <option value="25">GPIO-25</option>
+                    <option value="26">GPIO-26</option>
+                    <option value="27">GPIO-27</option>
+                    <option value="32">GPIO-32</option>
+                    <option value="33">GPIO-33</option>
+                    <option value="34">GPIO-34 (input only)</option>
+                    <option value="35">GPIO-35 (input only)</option>
+                    <option value="36">GPIO-36 (input only, VP)</option>
+                    <option value="39">GPIO-39 (input only, VN)</option>
                   </select>
                 </span>
         </div>
@@ -243,12 +282,25 @@
             <label class="col-xs-3">SPI SS<i style="margin-left: 10px;" class="glyphicon glyphicon-info-sign" aria-hidden="true" data-toggle="popover" data-trigger="hover" data-placement="right" data-content="Choose which ESP port is connected to RFID Hardware SDA pin"></i></label>
             <span class="col-xs-9 col-md-5">
                   <select class="form-control input-sm" id="gpioss">
-                    <option value="0">GPIO-0</option>
-                    <option value="2">GPIO-2</option>
+                    <option value="2">GPIO-2 (LED_BUILTIN)</option>
                     <option value="4">GPIO-4</option>
-                    <option value="5">GPIO-5</option>
-                    <option selected="selected" value="15">GPIO-15</option>
-                    <option value="16">GPIO-16</option>
+                    <option selected="selected" value="5">GPIO-5 (VSPI SS)</option>
+                    <option value="12">GPIO-12 (strapping, keep low at boot)</option>
+                    <option value="13">GPIO-13</option>
+                    <option value="14">GPIO-14</option>
+                    <option value="15">GPIO-15 (strapping)</option>
+                    <option value="16">GPIO-16 (UART2 RX)</option>
+                    <option value="17">GPIO-17 (UART2 TX)</option>
+                    <option value="18">GPIO-18 (VSPI SCK)</option>
+                    <option value="19">GPIO-19 (VSPI MISO)</option>
+                    <option value="21">GPIO-21</option>
+                    <option value="22">GPIO-22</option>
+                    <option value="23">GPIO-23 (VSPI MOSI)</option>
+                    <option value="25">GPIO-25</option>
+                    <option value="26">GPIO-26</option>
+                    <option value="27">GPIO-27</option>
+                    <option value="32">GPIO-32</option>
+                    <option value="33">GPIO-33</option>
                   </select>
                 </span>
         </div>
@@ -272,16 +324,25 @@
         <span class="col-xs-9 col-md-5">
               <select class="form-control input-sm" id="wifipin">
                 <option selected="selected" value="255">None</option>
-                <option value="0">GPIO-0</option>
-                <option value="1">GPIO-1</option>
                 <option value="2">GPIO-2 (LED_BUILTIN)</option>
                 <option value="4">GPIO-4</option>
-                <option value="5">GPIO-5</option>
-                <option value="12">GPIO-12</option>
+                <option value="5">GPIO-5 (VSPI SS)</option>
+                <option value="12">GPIO-12 (strapping, keep low at boot)</option>
                 <option value="13">GPIO-13</option>
                 <option value="14">GPIO-14</option>
-                <option value="15">GPIO-15</option>
-                <option value="16">GPIO-16</option>
+                <option value="15">GPIO-15 (strapping)</option>
+                <option value="16">GPIO-16 (UART2 RX)</option>
+                <option value="17">GPIO-17 (UART2 TX)</option>
+                <option value="18">GPIO-18 (VSPI SCK)</option>
+                <option value="19">GPIO-19 (VSPI MISO)</option>
+                <option value="21">GPIO-21</option>
+                <option value="22">GPIO-22</option>
+                <option value="23">GPIO-23 (VSPI MOSI)</option>
+                <option value="25">GPIO-25</option>
+                <option value="26">GPIO-26</option>
+                <option value="27">GPIO-27</option>
+                <option value="32">GPIO-32</option>
+                <option value="33">GPIO-33</option>
               </select>
         </span>
     </div>
@@ -290,16 +351,29 @@
         <span class="col-xs-9 col-md-5">
               <select class="form-control input-sm" id="doorstatpin">
                 <option selected="selected" value="255">None</option>
-                <option value="0">GPIO-0</option>
-                <option value="1">GPIO-1</option>
-                <option value="2">GPIO-2</option>
+                <option value="2">GPIO-2 (LED_BUILTIN)</option>
                 <option value="4">GPIO-4</option>
-                <option value="5">GPIO-5</option>
-                <option value="12">GPIO-12</option>
+                <option value="5">GPIO-5 (VSPI SS)</option>
+                <option value="12">GPIO-12 (strapping, keep low at boot)</option>
                 <option value="13">GPIO-13</option>
                 <option value="14">GPIO-14</option>
-                <option value="15">GPIO-15</option>
-                <option value="16">GPIO-16 (OFFICIAL_BOARD)</option>
+                <option value="15">GPIO-15 (strapping)</option>
+                <option value="16">GPIO-16 (UART2 RX)</option>
+                <option value="17">GPIO-17 (UART2 TX)</option>
+                <option value="18">GPIO-18 (VSPI SCK)</option>
+                <option value="19">GPIO-19 (VSPI MISO)</option>
+                <option value="21">GPIO-21</option>
+                <option value="22">GPIO-22</option>
+                <option value="23">GPIO-23 (VSPI MOSI)</option>
+                <option value="25">GPIO-25</option>
+                <option value="26">GPIO-26</option>
+                <option value="27">GPIO-27</option>
+                <option value="32">GPIO-32</option>
+                <option value="33">GPIO-33</option>
+                <option value="34">GPIO-34 (input only)</option>
+                <option value="35">GPIO-35 (input only)</option>
+                <option value="36">GPIO-36 (input only, VP)</option>
+                <option value="39">GPIO-39 (input only, VN)</option>
               </select>
         </span>
     </div>
@@ -314,16 +388,29 @@
         <span class="col-xs-9 col-md-5">
               <select class="form-control input-sm" id="doorbellpin">
                 <option selected="selected" value="255">None</option>
-                <option value="0">GPIO-0</option>
-                <option value="1">GPIO-1</option>
-                <option value="2">GPIO-2</option>
+                <option value="2">GPIO-2 (LED_BUILTIN)</option>
                 <option value="4">GPIO-4</option>
-                <option value="5">GPIO-5</option>
-                <option value="12">GPIO-12</option>
+                <option value="5">GPIO-5 (VSPI SS)</option>
+                <option value="12">GPIO-12 (strapping, keep low at boot)</option>
                 <option value="13">GPIO-13</option>
                 <option value="14">GPIO-14</option>
-                <option value="15">GPIO-15</option>
-                <option value="16">GPIO-16</option>
+                <option value="15">GPIO-15 (strapping)</option>
+                <option value="16">GPIO-16 (UART2 RX)</option>
+                <option value="17">GPIO-17 (UART2 TX)</option>
+                <option value="18">GPIO-18 (VSPI SCK)</option>
+                <option value="19">GPIO-19 (VSPI MISO)</option>
+                <option value="21">GPIO-21</option>
+                <option value="22">GPIO-22</option>
+                <option value="23">GPIO-23 (VSPI MOSI)</option>
+                <option value="25">GPIO-25</option>
+                <option value="26">GPIO-26</option>
+                <option value="27">GPIO-27</option>
+                <option value="32">GPIO-32</option>
+                <option value="33">GPIO-33</option>
+                <option value="34">GPIO-34 (input only)</option>
+                <option value="35">GPIO-35 (input only)</option>
+                <option value="36">GPIO-36 (input only, VP)</option>
+                <option value="39">GPIO-39 (input only, VN)</option>
               </select>
         </span>
     </div>
@@ -332,11 +419,25 @@
         <span class="col-xs-9 col-md-5">
             <select class="form-control input-sm" id="openlockpin">
                 <option selected="selected" value="255">None</option>
+                <option value="2">GPIO-2 (LED_BUILTIN)</option>
                 <option value="4">GPIO-4</option>
-                <option value="5">GPIO-5</option>
-                <option value="12">GPIO-12</option>
+                <option value="5">GPIO-5 (VSPI SS)</option>
+                <option value="12">GPIO-12 (strapping, keep low at boot)</option>
                 <option value="13">GPIO-13</option>
                 <option value="14">GPIO-14</option>
+                <option value="15">GPIO-15 (strapping)</option>
+                <option value="16">GPIO-16 (UART2 RX)</option>
+                <option value="17">GPIO-17 (UART2 TX)</option>
+                <option value="18">GPIO-18 (VSPI SCK)</option>
+                <option value="19">GPIO-19 (VSPI MISO)</option>
+                <option value="21">GPIO-21</option>
+                <option value="22">GPIO-22</option>
+                <option value="23">GPIO-23 (VSPI MOSI)</option>
+                <option value="25">GPIO-25</option>
+                <option value="26">GPIO-26</option>
+                <option value="27">GPIO-27</option>
+                <option value="32">GPIO-32</option>
+                <option value="33">GPIO-33</option>
             </select>
         </span>
     </div>
@@ -345,16 +446,25 @@
         <span class="col-xs-9 col-md-5">
               <select class="form-control input-sm" id="accessdeniedpin">
                 <option selected="selected" value="255">None</option>
-                <option value="0">GPIO-0</option>
-                <option value="1">GPIO-1</option>
-                <option value="2">GPIO-2</option>
+                <option value="2">GPIO-2 (LED_BUILTIN)</option>
                 <option value="4">GPIO-4</option>
-                <option value="5">GPIO-5</option>
-                <option value="12">GPIO-12</option>
+                <option value="5">GPIO-5 (VSPI SS)</option>
+                <option value="12">GPIO-12 (strapping, keep low at boot)</option>
                 <option value="13">GPIO-13</option>
                 <option value="14">GPIO-14</option>
-                <option value="15">GPIO-15</option>
-                <option value="16">GPIO-16</option>
+                <option value="15">GPIO-15 (strapping)</option>
+                <option value="16">GPIO-16 (UART2 RX)</option>
+                <option value="17">GPIO-17 (UART2 TX)</option>
+                <option value="18">GPIO-18 (VSPI SCK)</option>
+                <option value="19">GPIO-19 (VSPI MISO)</option>
+                <option value="21">GPIO-21</option>
+                <option value="22">GPIO-22</option>
+                <option value="23">GPIO-23 (VSPI MOSI)</option>
+                <option value="25">GPIO-25</option>
+                <option value="26">GPIO-26</option>
+                <option value="27">GPIO-27</option>
+                <option value="32">GPIO-32</option>
+                <option value="33">GPIO-33</option>
               </select>
         </span>
     </div>
@@ -363,16 +473,25 @@
         <span class="col-xs-9 col-md-5">
               <select class="form-control input-sm" id="beeperpin">
                 <option selected="selected" value="255">None</option>
-                <option value="0">GPIO-0</option>
-                <option value="1">GPIO-1</option>
-                <option value="2">GPIO-2</option>
+                <option value="2">GPIO-2 (LED_BUILTIN)</option>
                 <option value="4">GPIO-4</option>
-                <option value="5">GPIO-5</option>
-                <option value="12">GPIO-12</option>
+                <option value="5">GPIO-5 (VSPI SS)</option>
+                <option value="12">GPIO-12 (strapping, keep low at boot)</option>
                 <option value="13">GPIO-13</option>
                 <option value="14">GPIO-14</option>
-                <option value="15">GPIO-15</option>
-                <option value="16">GPIO-16</option>
+                <option value="15">GPIO-15 (strapping)</option>
+                <option value="16">GPIO-16 (UART2 RX)</option>
+                <option value="17">GPIO-17 (UART2 TX)</option>
+                <option value="18">GPIO-18 (VSPI SCK)</option>
+                <option value="19">GPIO-19 (VSPI MISO)</option>
+                <option value="21">GPIO-21</option>
+                <option value="22">GPIO-22</option>
+                <option value="23">GPIO-23 (VSPI MOSI)</option>
+                <option value="25">GPIO-25</option>
+                <option value="26">GPIO-26</option>
+                <option value="27">GPIO-27</option>
+                <option value="32">GPIO-32</option>
+                <option value="33">GPIO-33</option>
               </select>
         </span>
     </div>
@@ -381,16 +500,25 @@
         <span class="col-xs-9 col-md-5">
               <select class="form-control input-sm" id="ledwaitingpin">
                 <option selected="selected" value="255">None</option>
-                <option value="0">GPIO-0</option>
-                <option value="1">GPIO-1</option>
-                <option value="2">GPIO-2</option>
+                <option value="2">GPIO-2 (LED_BUILTIN)</option>
                 <option value="4">GPIO-4</option>
-                <option value="5">GPIO-5</option>
-                <option value="12">GPIO-12</option>
+                <option value="5">GPIO-5 (VSPI SS)</option>
+                <option value="12">GPIO-12 (strapping, keep low at boot)</option>
                 <option value="13">GPIO-13</option>
                 <option value="14">GPIO-14</option>
-                <option value="15">GPIO-15</option>
-                <option value="16">GPIO-16</option>
+                <option value="15">GPIO-15 (strapping)</option>
+                <option value="16">GPIO-16 (UART2 RX)</option>
+                <option value="17">GPIO-17 (UART2 TX)</option>
+                <option value="18">GPIO-18 (VSPI SCK)</option>
+                <option value="19">GPIO-19 (VSPI MISO)</option>
+                <option value="21">GPIO-21</option>
+                <option value="22">GPIO-22</option>
+                <option value="23">GPIO-23 (VSPI MOSI)</option>
+                <option value="25">GPIO-25</option>
+                <option value="26">GPIO-26</option>
+                <option value="27">GPIO-27</option>
+                <option value="32">GPIO-32</option>
+                <option value="33">GPIO-33</option>
               </select>
         </span>
     </div>
@@ -426,16 +554,25 @@
         <label class="col-xs-3">Relay Pin<i style="margin-left: 10px;" class="glyphicon glyphicon-info-sign" aria-hidden="true" data-toggle="popover" data-trigger="hover" data-placement="right" data-content="Choose which ESP port is connected to your relay"></i></label>
         <span class="col-xs-6 col-md-5">
                 <select class="form-control input-sm" id="gpiorly">
-                    <option value="0">GPIO-0</option>
-                    <option value="1">GPIO-1</option>
-                    <option value="2">GPIO-2</option>
+                    <option value="2">GPIO-2 (LED_BUILTIN)</option>
                     <option selected="selected" value="4">GPIO-4</option>
-                    <option value="5">GPIO-5</option>
-                    <option value="12">GPIO-12</option>
+                    <option value="5">GPIO-5 (VSPI SS)</option>
+                    <option value="12">GPIO-12 (strapping, keep low at boot)</option>
                     <option value="13">GPIO-13</option>
                     <option value="14">GPIO-14</option>
-                    <option value="15">GPIO-15</option>
-                    <option value="16">GPIO-16</option>
+                    <option value="15">GPIO-15 (strapping)</option>
+                    <option value="16">GPIO-16 (UART2 RX)</option>
+                    <option value="17">GPIO-17 (UART2 TX)</option>
+                    <option value="18">GPIO-18 (VSPI SCK)</option>
+                    <option value="19">GPIO-19 (VSPI MISO)</option>
+                    <option value="21">GPIO-21</option>
+                    <option value="22">GPIO-22</option>
+                    <option value="23">GPIO-23 (VSPI MOSI)</option>
+                    <option value="25">GPIO-25</option>
+                    <option value="26">GPIO-26</option>
+                    <option value="27">GPIO-27</option>
+                    <option value="32">GPIO-32</option>
+                    <option value="33">GPIO-33</option>
                 </select>
               </span>
         <span class="col-xs-3">
@@ -889,7 +1026,7 @@
                         </td>
                     </tr>
                     <tr>
-                        <th>Free SPIFFS</th>
+                        <th>Free Storage (LittleFS)</th>
                         <td>
                             <div class='progress' style="margin-bottom: 0 !important;">
                                 <div id="spiffs" class="progress-bar progress-bar-primary" role="progressbar">

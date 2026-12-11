@@ -1,22 +1,26 @@
-void ICACHE_FLASH_ATTR sendUserList(int page, AsyncWebSocketClient *client)
+void sendUserList(int page, AsyncWebSocketClient *client)
 {
 	DynamicJsonDocument root(2048);
 	root["command"] = "userlist";
 	root["page"] = page;
 	JsonArray users = root.createNestedArray("list");
-	Dir dir = SPIFFS.openDir("/P/");
+	File dir = LittleFS.open("/P");
 	int first = (page - 1) * 10;
 	int last = page * 10;
 	int i = 0;
-	while (dir.next())
+	File f;
+	while (dir && (f = dir.openNextFile()))
 	{
+		if (f.isDirectory())
+		{
+			f.close();
+			continue;
+		}
 		if (i >= first && i < last)
 		{
 			JsonObject item = users.createNestedObject();
-			String uid = dir.fileName();
-			uid.remove(0, 3);
+			String uid = f.name(); // file name without the "/P/" folder
 			item["uid"] = uid;
-			File f = SPIFFS.open(dir.fileName(), "r");
 			size_t size = f.size();
 			std::unique_ptr<char[]> buf(new char[size]);
 			f.readBytes(buf.get(), size);
@@ -48,6 +52,7 @@ void ICACHE_FLASH_ATTR sendUserList(int page, AsyncWebSocketClient *client)
 				item["pincode"] = pincode;
 			}
 		}
+		f.close();
 		i++;
 		yield();
 	}
@@ -60,9 +65,15 @@ void ICACHE_FLASH_ATTR sendUserList(int page, AsyncWebSocketClient *client)
 		serializeJson(root, (char *)buffer->get(), len + 1);
 		if (client)
 		{
-			wsMessageTicker.once_ms_scheduled(50, [client, buffer]() {
-				client->text(buffer);
-				client->text("{\"command\":\"result\",\"resultof\":\"userlist\",\"result\": true}");
+			uint32_t clientId = client->id();
+			runInLoopAfter(50, [clientId, buffer]() {
+				// the client may have disconnected in the meantime
+				AsyncWebSocketClient *wsClient = ws.client(clientId);
+				if (wsClient)
+				{
+					wsClient->text(buffer);
+					wsClient->text("{\"command\":\"result\",\"resultof\":\"userlist\",\"result\": true}");
+				}
 			});
 		}
 		else
@@ -72,25 +83,25 @@ void ICACHE_FLASH_ATTR sendUserList(int page, AsyncWebSocketClient *client)
 	}
 }
 
-void ICACHE_FLASH_ATTR sendStatus(AsyncWebSocketClient *client)
+void sendStatus(AsyncWebSocketClient *client)
 {
-	struct ip_info info;
-	FSInfo fsinfo;
-	if (!SPIFFS.info(fsinfo))
-	{
-#ifdef DEBUG
-		Serial.print(F("[ WARN ] Error getting info on SPIFFS"));
-#endif
-	}
 	DynamicJsonDocument root(512);
 	root["command"] = "status";
 	root["heap"] = ESP.getFreeHeap();
-	root["chipid"] = String(ESP.getChipId(), HEX);
+	// ESP8266-style chip id: the last three bytes of the factory MAC address
+	uint64_t efuseMac = ESP.getEfuseMac();
+	uint32_t chipId = 0;
+	for (int i = 0; i < 17; i = i + 8)
+	{
+		chipId |= ((efuseMac >> (40 - i)) & 0xff) << i;
+	}
+	root["chipid"] = String(chipId, HEX);
 	root["cpu"] = ESP.getCpuFreqMHz();
 	root["sketchsize"] = ESP.getSketchSize();
 	root["availsize"] = ESP.getFreeSketchSpace();
-	root["availspiffs"] = fsinfo.totalBytes - fsinfo.usedBytes;
-	root["spiffssize"] = fsinfo.totalBytes;
+	// keys kept as "spiffs" for compatibility with the web UI
+	root["availspiffs"] = LittleFS.totalBytes() - LittleFS.usedBytes();
+	root["spiffssize"] = LittleFS.totalBytes();
 
 	int h = uptimeSeconds / 3600;
 	int rem = uptimeSeconds % 3600;
@@ -101,33 +112,26 @@ void ICACHE_FLASH_ATTR sendStatus(AsyncWebSocketClient *client)
 	root["uptime"] = uptimebuffer;
 
 	root["version"] = VERSION;
-	root["hostname"] = WiFi.hostname();
+	root["hostname"] = WiFi.getHostname();
 
 	if (config.accessPointMode)
 	{
-		wifi_get_ip_info(SOFTAP_IF, &info);
-		struct softap_config conf;
-		wifi_softap_get_config(&conf);
-		root["ssid"] = String(reinterpret_cast<char *>(conf.ssid));
+		root["ssid"] = WiFi.softAPSSID();
 		root["dns"] = printIP(WiFi.softAPIP());
 		root["mac"] = WiFi.softAPmacAddress();
+		root["ip"] = printIP(WiFi.softAPIP());
+		root["gateway"] = printIP(WiFi.softAPIP());
+		root["netmask"] = printIP(WiFi.softAPSubnetMask());
 	}
 	else
 	{
-		wifi_get_ip_info(STATION_IF, &info);
-		struct station_config conf;
-		wifi_station_get_config(&conf);
-		root["ssid"] = String(reinterpret_cast<char *>(conf.ssid));
+		root["ssid"] = WiFi.SSID();
 		root["dns"] = printIP(WiFi.dnsIP());
 		root["mac"] = WiFi.macAddress();
+		root["ip"] = printIP(WiFi.localIP());
+		root["gateway"] = printIP(WiFi.gatewayIP());
+		root["netmask"] = printIP(WiFi.subnetMask());
 	}
-
-	IPAddress ipaddr = IPAddress(info.ip.addr);
-	IPAddress gwaddr = IPAddress(info.gw.addr);
-	IPAddress nmaddr = IPAddress(info.netmask.addr);
-	root["ip"] = printIP(ipaddr);
-	root["gateway"] = printIP(gwaddr);
-	root["netmask"] = printIP(nmaddr);
 
 	size_t len = measureJson(root);
 	AsyncWebSocketMessageBuffer *buffer = ws.makeBuffer(len);
@@ -145,12 +149,11 @@ void ICACHE_FLASH_ATTR sendStatus(AsyncWebSocketClient *client)
 	}
 }
 
-void ICACHE_FLASH_ATTR printScanResult(int networksFound)
+void printScanResult(int networksFound)
 {
 	// sort by RSSI
 	int n = networksFound;
 	int indices[n];
-	int skip[n];
 	for (int i = 0; i < networksFound; i++)
 	{
 		indices[i] = i;
@@ -162,7 +165,6 @@ void ICACHE_FLASH_ATTR printScanResult(int networksFound)
 			if (WiFi.RSSI(indices[j]) > WiFi.RSSI(indices[i]))
 			{
 				std::swap(indices[i], indices[j]);
-				std::swap(skip[i], skip[j]);
 			}
 		}
 	}
@@ -177,7 +179,7 @@ void ICACHE_FLASH_ATTR printScanResult(int networksFound)
 		item["rssi"] = WiFi.RSSI(indices[i]);
 		item["channel"] = WiFi.channel(indices[i]);
 		item["enctype"] = WiFi.encryptionType(indices[i]);
-		item["hidden"] = WiFi.isHidden(indices[i]) ? true : false;
+		item["hidden"] = WiFi.SSID(indices[i]).length() == 0;
 	}
 	size_t len = measureJson(root);
 	AsyncWebSocketMessageBuffer *buffer = ws.makeBuffer(len); //  creates a buffer (len + 1) for you.
@@ -189,7 +191,7 @@ void ICACHE_FLASH_ATTR printScanResult(int networksFound)
 	WiFi.scanDelete();
 }
 
-void ICACHE_FLASH_ATTR sendTime(AsyncWebSocketClient *client)
+void sendTime(AsyncWebSocketClient *client)
 {
 	DynamicJsonDocument root(512);
 	root["command"] = "gettime";

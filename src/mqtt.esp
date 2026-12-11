@@ -60,7 +60,7 @@ void onMqttDisconnect(AsyncMqttClientDisconnectReason reason)
 		reasonstr = "MQTT_NOT_AUTHORIZED";
 		break;
 	case (AsyncMqttClientDisconnectReason::ESP8266_NOT_ENOUGH_SPACE):
-		reasonstr = "ESP8266_NOT_ENOUGH_SPACE";
+		reasonstr = "NOT_ENOUGH_SPACE";
 		break;
 	default:
 		reasonstr = "Unknown";
@@ -411,17 +411,21 @@ void getUserList()
 {
 	DynamicJsonDocument root(512);
 	JsonArray users = root.createNestedArray("list");
-	Dir dir = SPIFFS.openDir("/P/");
+	File dir = LittleFS.open("/P");
 #ifdef DEBUG
 	Serial.println("[ INFO ] getUserList");
 #endif
-	while (dir.next())
+	File f;
+	while (dir && (f = dir.openNextFile()))
 	{
+		if (f.isDirectory())
+		{
+			f.close();
+			continue;
+		}
 		JsonObject item = users.createNestedObject();
-		String uid = dir.fileName();
-		uid.remove(0, 3);
+		String uid = f.name(); // file name without the "/P/" folder
 		item["uid"] = uid;
-		File f = SPIFFS.open(dir.fileName(), "r");
 		size_t size = f.size();
 		std::unique_ptr<char[]> buf(new char[size]);
 		f.readBytes(buf.get(), size);
@@ -431,17 +435,28 @@ void getUserList()
 		{
 			mqttPublishEvent(&json);
 		}
+		f.close();
 	}
 }
 
 void deleteAllUserFiles()
 {
-	Dir dir = SPIFFS.openDir("/P/");
-	while (dir.next())
+	// collect the paths first: removing files while iterating a LittleFS directory is unsafe
+	std::vector<String> paths;
+	File dir = LittleFS.open("/P");
+	File f;
+	while (dir && (f = dir.openNextFile()))
 	{
-		String uid = dir.fileName();
-		uid.remove(0, 3);
-		SPIFFS.remove(dir.fileName());
+		if (!f.isDirectory())
+		{
+			paths.push_back(String(f.path()));
+		}
+		f.close();
+	}
+	dir.close();
+	for (const String &path : paths)
+	{
+		LittleFS.remove(path);
 	}
 }
 
@@ -450,16 +465,11 @@ void deleteUserID(const char *uid)
 	// only do this if a user id has been provided
 	if (uid)
 	{
-		Dir dir = SPIFFS.openDir("/P/");
-		while (dir.next())
+		String filename = "/P/";
+		filename += uid;
+		if (LittleFS.exists(filename))
 		{
-			String user_id = dir.fileName();
-			String myuid = uid;
-			user_id.remove(0, 3);
-			if (myuid == user_id)
-			{
-				SPIFFS.remove(dir.fileName());
-			}
+			LittleFS.remove(filename);
 		}
 	}
 }
@@ -640,7 +650,7 @@ void processMqttMessage(MqttMessage *incomingMessage)
 		const char *uid = incomingMessage->uid;
 		String filename = "/P/";
 		filename += uid;
-		File f = SPIFFS.open(filename, "w+");
+		File f = LittleFS.open(filename, "w+");
 		// Check if we created the file
 		if (f)
 		{
@@ -661,7 +671,7 @@ void processMqttMessage(MqttMessage *incomingMessage)
 #ifdef DEBUG
 		Serial.println("[ INFO ] Get configuration");
 #endif
-		File f = SPIFFS.open("/config.json", "r");
+		File f = LittleFS.open("/config.json", "r");
 		char *buf;
 		if (f)
 		{
@@ -696,7 +706,7 @@ void processMqttMessage(MqttMessage *incomingMessage)
 #endif
 			return;
 		}
-		File f = SPIFFS.open("/config.json", "w");
+		File f = LittleFS.open("/config.json", "w");
 		if (f)
 		{
 			serializeJsonPretty(mqttIncomingJson["configfile"], f);
