@@ -3,7 +3,7 @@ void setEnableWifi()
 	doEnableWifi = true;
 }
 
-void onWifiConnect(const WiFiEventStationModeConnected &event)
+void onWifiConnect(WiFiEvent_t event, WiFiEventInfo_t info)
 {
 #ifdef DEBUG
 	Serial.println(F("[ INFO ] WiFi STA Connected"));
@@ -16,7 +16,7 @@ void onWifiConnect(const WiFiEventStationModeConnected &event)
 	ledWifiOff();
 }
 
-void onWifiDisconnect(const WiFiEventStationModeDisconnected &event)
+void onWifiDisconnect(WiFiEvent_t event, WiFiEventInfo_t info)
 {
 	if ( !WiFi.isConnected() )
 	{
@@ -34,7 +34,7 @@ void onWifiDisconnect(const WiFiEventStationModeDisconnected &event)
 	ledWifiOff();
 }
 
-void onWifiGotIP(const WiFiEventStationModeGotIP &event)
+void onWifiGotIP(WiFiEvent_t event, WiFiEventInfo_t info)
 {
 #ifdef DEBUG
 	Serial.print("[ INFO ] WiFi IP Connected: ");
@@ -45,7 +45,7 @@ void onWifiGotIP(const WiFiEventStationModeGotIP &event)
 	connectToMqtt();
 }
 
-bool ICACHE_FLASH_ATTR startAP(IPAddress apip, IPAddress apsubnet, bool hidden, const char *ssid, const char *password = NULL)
+bool startAP(IPAddress apip, IPAddress apsubnet, bool hidden, const char *ssid, const char *password = NULL)
 {
 #ifdef DEBUG
 	Serial.println(F("[ INFO ] ESP-RFID is running in AP Mode "));
@@ -86,7 +86,7 @@ bool ICACHE_FLASH_ATTR startAP(IPAddress apip, IPAddress apsubnet, bool hidden, 
 }
 
 // Fallback to AP Mode, so we can connect to ESP if there is no Internet connection
-void ICACHE_FLASH_ATTR fallbacktoAPMode()
+void fallbacktoAPMode()
 {
 	config.accessPointMode = true;
 #ifdef DEBUG
@@ -95,8 +95,8 @@ void ICACHE_FLASH_ATTR fallbacktoAPMode()
 	WiFi.mode(WIFI_AP);
 	uint8_t macAddr[6];
 	WiFi.softAPmacAddress(macAddr);
-	char ssid[15];
-	sprintf(ssid, "ESP-RFID-%02x%02x%02x", macAddr[3], macAddr[4], macAddr[5]);
+	char ssid[17]; // "ESP-RFID-xxxxxx" + terminator
+	snprintf(ssid, sizeof(ssid), "ESP-RFID-%02x%02x%02x", macAddr[3], macAddr[4], macAddr[5]);
 	if (WiFi.softAP(ssid))
 	{
 		ledWifiOn();
@@ -111,7 +111,7 @@ void ICACHE_FLASH_ATTR fallbacktoAPMode()
 }
 
 // Try to connect Wi-Fi
-bool ICACHE_FLASH_ATTR connectSTA(const char *ssid, const char *password, byte bssid[6])
+bool connectSTA(const char *ssid, const char *password, byte bssid[6])
 {
 	bool useBSSID = false;
 	WiFi.mode(WIFI_STA);
@@ -192,7 +192,7 @@ bool ICACHE_FLASH_ATTR connectSTA(const char *ssid, const char *password, byte b
 	}
 }
 
-void ICACHE_FLASH_ATTR disableWifi()
+void disableWifi()
 {
 	wiFiUptimeMillis = 0;
 	WiFi.disconnect(true);
@@ -202,7 +202,7 @@ void ICACHE_FLASH_ATTR disableWifi()
 #endif
 }
 
-void ICACHE_FLASH_ATTR enableWifi()
+void enableWifi()
 {
 	wiFiUptimeMillis = 0;
 	if (config.accessPointMode)
@@ -223,14 +223,18 @@ void setupWifi(bool configured)
 {
 	if (!configured)
 	{
-		WiFi.hostname("esp-rfid");
+		WiFi.setHostname("esp-rfid");
 		fallbacktoAPMode();
 	} else
 	{
-		wifiConnectHandler = WiFi.onStationModeConnected(onWifiConnect);
-		wifiDisconnectHandler = WiFi.onStationModeDisconnected(onWifiDisconnect);
-		wifiOnStationModeGotIPHandler = WiFi.onStationModeGotIP(onWifiGotIP);
-		WiFi.hostname(config.deviceHostname);
+		WiFi.onEvent(onWifiConnect, ARDUINO_EVENT_WIFI_STA_CONNECTED);
+		WiFi.onEvent(onWifiDisconnect, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+		WiFi.onEvent(onWifiGotIP, ARDUINO_EVENT_WIFI_STA_GOT_IP);
+		// on the ESP32 the hostname must be set before the station interface is started
+		if (config.deviceHostname)
+		{
+			WiFi.setHostname(config.deviceHostname);
+		}
 		enableWifi();
 	}
 }

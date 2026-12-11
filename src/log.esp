@@ -1,6 +1,6 @@
 void extern mqttPublishEvent(JsonDocument *root);
 
-void ICACHE_FLASH_ATTR writeEvent(String type, String src, String desc, String data)
+void writeEvent(String type, String src, String desc, String data)
 {
 	DynamicJsonDocument root(512);
 	root["type"] = type;
@@ -16,7 +16,7 @@ void ICACHE_FLASH_ATTR writeEvent(String type, String src, String desc, String d
 	}
 	else // log to file
 	{
-		File eventlog = SPIFFS.open("/eventlog.json", "a");
+		File eventlog = LittleFS.open("/eventlog.json", "a");
 		serializeJson(root, eventlog);
 		eventlog.print("\n");
 		eventlog.close();
@@ -26,7 +26,7 @@ void ICACHE_FLASH_ATTR writeEvent(String type, String src, String desc, String d
 #endif
 }
 
-void ICACHE_FLASH_ATTR writeLatest(String uid, String username, int acctype, int access = ACCESS_GRANTED)
+void writeLatest(String uid, String username, int acctype, int access = ACCESS_GRANTED)
 {
 	DynamicJsonDocument root(512);
 	root["uid"] = uid;
@@ -34,7 +34,7 @@ void ICACHE_FLASH_ATTR writeLatest(String uid, String username, int acctype, int
 	root["acctype"] = acctype;
 	root["access"] = access;
 	root["timestamp"] = epoch;
-	File latestlog = SPIFFS.open("/latestlog.json", "a");
+	File latestlog = LittleFS.open("/latestlog.json", "a");
 	serializeJson(root, latestlog);
 	latestlog.print("\n");
 	latestlog.close();
@@ -47,7 +47,7 @@ size_t lastPos; // position counter for fast seek
 #define FILES_PER_PAGE 10.0
 #define MIN_SPIFF_BYTES 4096
 
-void ICACHE_FLASH_ATTR sendLogFile(int page, String fileName, int logFileType, AsyncWebSocketClient *client)
+void sendLogFile(int page, String fileName, int logFileType, AsyncWebSocketClient *client)
 {
 
 	// if we are reading the first page then we reset
@@ -66,13 +66,13 @@ void ICACHE_FLASH_ATTR sendLogFile(int page, String fileName, int logFileType, A
 
 	File logFile;
 
-	if (!SPIFFS.exists(fileName))
+	if (!LittleFS.exists(fileName))
 	{
-		logFile = SPIFFS.open(fileName, "w");
+		logFile = LittleFS.open(fileName, "w");
 		logFile.close();
 	}
 
-	logFile = SPIFFS.open(fileName, "r");
+	logFile = LittleFS.open(fileName, "r");
 
 	// move the file pointer to the last known position
 
@@ -106,11 +106,9 @@ void ICACHE_FLASH_ATTR sendLogFile(int page, String fileName, int logFileType, A
 
 	logFile.close();
 	root["haspages"] = ceil(pages);
-	size_t len = measureJson(root);
-	AsyncWebSocketMessageBuffer *buffer = ws.makeBuffer(len);
+	AsyncWebSocketMessageBuffer *buffer = makeJsonBuffer(root);
 	if (buffer)
 	{
-		serializeJson(root, (char *)buffer->get(), len + 1);
 		client->text(buffer);
 		if (logFileType == LOGTYPE_EVENTLOG)
 			client->text("{\"command\":\"result\",\"resultof\":\"eventlist\",\"result\": true}");
@@ -119,7 +117,7 @@ void ICACHE_FLASH_ATTR sendLogFile(int page, String fileName, int logFileType, A
 	}
 }
 
-void ICACHE_FLASH_ATTR logMaintenance(String action, String filename, AsyncWebSocketClient *client)
+void logMaintenance(String action, String filename, AsyncWebSocketClient *client)
 {
 #ifdef DEBUG
 	Serial.printf("[DEBUG] Log Maintenance Action: %s on %s\n", action.c_str(), filename.c_str());
@@ -129,7 +127,7 @@ void ICACHE_FLASH_ATTR logMaintenance(String action, String filename, AsyncWebSo
 
 	if (action == "delete")
 	{
-		SPIFFS.remove(filename);
+		LittleFS.remove(filename);
 	}
 
 	// rollover a file, i.e. rename
@@ -137,9 +135,9 @@ void ICACHE_FLASH_ATTR logMaintenance(String action, String filename, AsyncWebSo
 	if (action == "rollover")
 	{
 		size_t rolloverExtension = 1;
-		while (SPIFFS.exists(filename + "." + rolloverExtension))
+		while (LittleFS.exists(filename + "." + rolloverExtension))
 			rolloverExtension++;
-		SPIFFS.rename(filename, filename + "." + rolloverExtension);
+		LittleFS.rename(filename, filename + "." + rolloverExtension);
 	}
 
 	// split a file, i.e. create two new files of roughly the same size
@@ -148,18 +146,16 @@ void ICACHE_FLASH_ATTR logMaintenance(String action, String filename, AsyncWebSo
 	if (action == "split")
 	{
 		size_t rolloverExtension1 = 1;
-		while (SPIFFS.exists(filename + ".split." + rolloverExtension1))
+		while (LittleFS.exists(filename + ".split." + rolloverExtension1))
 			rolloverExtension1++;
 		size_t rolloverExtension2 = rolloverExtension1 + 1;
-		while (SPIFFS.exists(filename + ".split." + rolloverExtension2))
+		while (LittleFS.exists(filename + ".split." + rolloverExtension2))
 			rolloverExtension2++;
 
-		File logFile = SPIFFS.open(filename, "r");
-		File newFile1 = SPIFFS.open(filename + ".split." + rolloverExtension1, "w");
-		File newFile2 = SPIFFS.open(filename + ".split." + rolloverExtension2, "w");
+		File logFile = LittleFS.open(filename, "r");
+		File newFile1 = LittleFS.open(filename + ".split." + rolloverExtension1, "w");
+		File newFile2 = LittleFS.open(filename + ".split." + rolloverExtension2, "w");
 
-		FSInfo fs_info;
-		SPIFFS.info(fs_info);
 
 		size_t truncatePosition = logFile.size() / 2;
 		logFile.seek(truncatePosition);
@@ -169,7 +165,7 @@ void ICACHE_FLASH_ATTR logMaintenance(String action, String filename, AsyncWebSo
 
 		// check if we have enough space for the split operation
 
-		if ((fs_info.totalBytes - fs_info.usedBytes) < (logFile.size() + MIN_SPIFF_BYTES))
+		if ((LittleFS.totalBytes() - LittleFS.usedBytes()) < (logFile.size() + MIN_SPIFF_BYTES))
 		{
 			if (client)
 			{
@@ -179,10 +175,7 @@ void ICACHE_FLASH_ATTR logMaintenance(String action, String filename, AsyncWebSo
 		else
 		{
 
-			// mind the watchdog timer - this may take a couple of seconds...
-
-			ESP.wdtDisable();
-			ESP.wdtEnable(1500);
+			// this may take a couple of seconds, so keep yielding to other tasks
 
 			// read the first half of the file
 
@@ -191,7 +184,7 @@ void ICACHE_FLASH_ATTR logMaintenance(String action, String filename, AsyncWebSo
 				String item = String();
 				item = logFile.readStringUntil('\n');
 				newFile1.println(item);
-				ESP.wdtFeed(); // tell the watchdog we're still doing stuff
+				yield();
 			}
 
 			// read the rest
@@ -201,7 +194,7 @@ void ICACHE_FLASH_ATTR logMaintenance(String action, String filename, AsyncWebSo
 				String item = String();
 				item = logFile.readStringUntil('\n');
 				newFile2.println(item);
-				ESP.wdtFeed(); // no reset please ;-)
+				yield();
 			}
 
 			logFile.close();
@@ -210,14 +203,13 @@ void ICACHE_FLASH_ATTR logMaintenance(String action, String filename, AsyncWebSo
 		}
 	}
 
-	ESP.wdtEnable(5000);
 	if (client)
 	{
 		client->text("{\"command\":\"result\",\"resultof\":\"logfileMaintenance\",\"result\": true}");
 	}
 }
 
-void ICACHE_FLASH_ATTR sendFileList(int page, AsyncWebSocketClient *client)
+void sendFileList(int page, AsyncWebSocketClient *client)
 {
 
 	DynamicJsonDocument root(512);
@@ -229,46 +221,43 @@ void ICACHE_FLASH_ATTR sendFileList(int page, AsyncWebSocketClient *client)
 	size_t last = page * FILES_PER_PAGE;
 	size_t numFiles = 0;
 
-	Dir dir = SPIFFS.openDir("/");
-	while (dir.next())
+	File dir = LittleFS.open("/");
+	File file;
+	while (dir && (file = dir.openNextFile()))
 	{
-
-		//	if (dir.isFile()) // isFile is implemented in Arduino Core 2.5.1 - We'll have to wait for the ISR not in IRAM fix
-
-		String thisFileName = dir.fileName();
-		if ((thisFileName.indexOf("latestlog") >= 0) || (thisFileName.indexOf("eventlog") >= 0)) // for the time being we just check filenames
+		String thisFileName = file.path(); // full path, e.g. "/eventlog.json"
+		if (!file.isDirectory() && ((thisFileName.indexOf("latestlog") >= 0) || (thisFileName.indexOf("eventlog") >= 0)))
 		{
 			if (numFiles >= first && numFiles < last)
 			{
 				JsonObject item = items.createNestedObject();
-				item["filename"] = dir.fileName();
-				item["filesize"] = dir.fileSize();
+				item["filename"] = thisFileName;
+				item["filesize"] = file.size();
 			} // first, last
 			numFiles++;
-		} // isFile
+		}
+		file.close();
 	}	  // dir next
 
 	float pages = numFiles / FILES_PER_PAGE;
 	root["haspages"] = ceil(pages);
 
-	size_t len = measureJson(root);
-	AsyncWebSocketMessageBuffer *buffer = ws.makeBuffer(len);
+	AsyncWebSocketMessageBuffer *buffer = makeJsonBuffer(root);
 	if (buffer)
 	{
-		serializeJson(root, (char *)buffer->get(), len + 1);
 		client->text(buffer);
 		client->text("{\"command\":\"result\",\"resultof\":\"listfiles\",\"result\": true}");
 	}
 }
 
-void ICACHE_FLASH_ATTR sendEventLog(int page, String fileName, AsyncWebSocketClient *client)
+void sendEventLog(int page, String fileName, AsyncWebSocketClient *client)
 {
 	if (fileName.length() == 0)
 		fileName = "/eventlog.json";
 	sendLogFile(page, fileName, LOGTYPE_EVENTLOG, client);
 }
 
-void ICACHE_FLASH_ATTR sendLatestLog(int page, String fileName, AsyncWebSocketClient *client)
+void sendLatestLog(int page, String fileName, AsyncWebSocketClient *client)
 {
 	if (fileName.length() == 0)
 		fileName = "/latestlog.json";

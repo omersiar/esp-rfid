@@ -38,7 +38,7 @@ void addWsMessageToQueue(AsyncWebSocketClient *client, int messageSize)
 	}
 }
 
-void ICACHE_FLASH_ATTR processWsMessage(WsMessage *incomingMessage)
+void processWsMessage(WsMessage *incomingMessage)
 {
 	// We should always get a JSON object (stringfied) from browser, so parse it
 	DynamicJsonDocument root(2448);
@@ -63,12 +63,12 @@ void ICACHE_FLASH_ATTR processWsMessage(WsMessage *incomingMessage)
 		const char *uid = root["uid"];
 		String filename = "/P/";
 		filename += uid;
-		SPIFFS.remove(filename);
+		LittleFS.remove(filename);
 		ws.textAll("{\"command\":\"result\",\"resultof\":\"remove\",\"result\": true}");
 	}
 	else if (strcmp(command, "configfile") == 0)
 	{
-		File f = SPIFFS.open("/config.json", "w");
+		File f = LittleFS.open("/config.json", "w");
 		if (f)
 		{
 			size_t len = 0;
@@ -76,10 +76,10 @@ void ICACHE_FLASH_ATTR processWsMessage(WsMessage *incomingMessage)
 			{
 				len++;
 			}
-			f.write(incomingMessage->serializedMessage, len);
+			f.write((const uint8_t *)incomingMessage->serializedMessage, len);
 			f.close();
 			shouldReboot = true;
-			writeEvent("INFO", "sys", "Config stored in the SPIFFS", String(len) + " bytes");
+			writeEvent("INFO", "sys", "Config stored in the filesystem", String(len) + " bytes");
 		}
 	}
 	else if (strcmp(command, "userlist") == 0)
@@ -122,12 +122,12 @@ void ICACHE_FLASH_ATTR processWsMessage(WsMessage *incomingMessage)
 	}
 	else if (strcmp(command, "clearevent") == 0)
 	{
-		SPIFFS.remove("/eventlog.json");
+		LittleFS.remove("/eventlog.json");
 		writeEvent("WARN", "sys", "Event log cleared!", "");
 	}
 	else if (strcmp(command, "clearlatest") == 0)
 	{
-		SPIFFS.remove("/latestlog.json");
+		LittleFS.remove("/latestlog.json");
 		writeEvent("WARN", "sys", "Latest Access log cleared!", "");
 	}
 	else if (strcmp(command, "userfile") == 0)
@@ -139,7 +139,7 @@ void ICACHE_FLASH_ATTR processWsMessage(WsMessage *incomingMessage)
 		const char *uid = root["uid"];
 		String filename = "/P/";
 		filename += uid;
-		File f = SPIFFS.open(filename, "w+");
+		File f = LittleFS.open(filename, "w+");
 		// Check if we created the file
 		if (f)
 		{
@@ -177,7 +177,15 @@ void ICACHE_FLASH_ATTR processWsMessage(WsMessage *incomingMessage)
 	}
 	else if (strcmp(command, "scan") == 0)
 	{
-		WiFi.scanNetworksAsync(printScanResult, true);
+		// async scan including hidden networks; results are sent from loop() via printScanResult()
+		if (!wifiScanPending)
+		{
+			WiFi.scanDelete();
+			if (WiFi.scanNetworks(true, true) == WIFI_SCAN_RUNNING)
+			{
+				wifiScanPending = true;
+			}
+		}
 	}
 	else if (strcmp(command, "gettime") == 0)
 	{
@@ -192,14 +200,14 @@ void ICACHE_FLASH_ATTR processWsMessage(WsMessage *incomingMessage)
 	}
 	else if (strcmp(command, "getconf") == 0)
 	{
-		File configFile = SPIFFS.open("/config.json", "r");
+		File configFile = LittleFS.open("/config.json", "r");
 		if (configFile)
 		{
 			size_t len = configFile.size();
-			AsyncWebSocketMessageBuffer *buffer = ws.makeBuffer(len); //  creates a buffer (len + 1) for you.
+			AsyncWebSocketMessageBuffer *buffer = ws.makeBuffer(len);
 			if (buffer)
 			{
-				configFile.readBytes((char *)buffer->get(), len + 1);
+				configFile.readBytes((char *)buffer->get(), len);
 				client->text(buffer);
 			}
 			configFile.close();
@@ -211,7 +219,7 @@ void ICACHE_FLASH_ATTR processWsMessage(WsMessage *incomingMessage)
 }
 
 // Handles WebSocket Events
-void ICACHE_FLASH_ATTR onWsEvent(AsyncWebSocket *server, AsyncWebSocketClient *client, AwsEventType type, void *arg, uint8_t *data, size_t len)
+void onWsEvent(AsyncWebSocket *server, AsyncWebSocketClient *client, AwsEventType type, void *arg, uint8_t *data, size_t len)
 {
 	if (type == WS_EVT_ERROR)
 	{

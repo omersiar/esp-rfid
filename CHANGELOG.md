@@ -1,6 +1,24 @@
 # Change Log
 All notable changes to this project will be documented in this file.
 
+## [Unreleased] - ESP32 port
+
+#### Breaking changes
+- [firmware] Target changed from ESP8266 to ESP32 (`espressif32` platform, Arduino-ESP32 2.0.x, board `esp32dev`)
+- [firmware] Filesystem changed from SPIFFS to LittleFS. Move settings and users with Backup/Restore in the web UI
+- [firmware] Default pins changed: MFRC522/PN532 on VSPI (SCK 18, MISO 19, MOSI 23, SS 5), Wiegand D0/D1 on GPIO 25/26, RDM6300 on GPIO 16, relay on GPIO 4
+
+#### Changed
+- [firmware] WiFi events, WiFi scanning, OTA update, chip/status info and NTP moved to ESP32 APIs
+- [firmware] RDM6300 reads through hardware UART2 instead of SoftwareSerial
+- [firmware] Switched to ESP32Async AsyncTCP / ESPAsyncWebServer
+- [webui] GPIO dropdowns list ESP32 pins
+- [build] Builds also produce `bin/<env>-full.bin` (bootloader + partitions + app) for flashing a blank ESP32 at 0x0
+
+#### Fixed
+- [firmware] Stack buffer overflows in the fallback AP SSID and MQTT auto-topic suffix
+- [firmware] WebSocket JSON buffers were written one byte past their end
+
 ## [2.0.0] - 2024-11-02
 
 ### Bugfixes

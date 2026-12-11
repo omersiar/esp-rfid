@@ -1,9 +1,9 @@
-String ICACHE_FLASH_ATTR printIP(IPAddress adress)
+String printIP(IPAddress adress)
 {
 	return (String)adress[0] + "." + (String)adress[1] + "." + (String)adress[2] + "." + (String)adress[3];
 }
 
-void ICACHE_FLASH_ATTR parseBytes(const char *str, char sep, byte *bytes, int maxBytes, int base)
+void parseBytes(const char *str, char sep, byte *bytes, int maxBytes, int base)
 {
 	for (int i = 0; i < maxBytes; i++)
 	{
@@ -42,4 +42,45 @@ void trySyncNTPtime(unsigned long retrySeconds)
 	}
 	
 	lastNTPepoch = epoch;
+}
+
+// Deferred tasks
+//
+// The ESP8266 Ticker had once_ms_scheduled(), which ran a (capturing) lambda from
+// the main loop after a delay. The ESP32 Ticker runs callbacks in the esp_timer
+// task and only accepts plain function pointers, so we keep a small queue here
+// and run due tasks from loop() instead.
+struct DeferredTask
+{
+	unsigned long dueMillis;
+	std::function<void(void)> callback;
+};
+
+std::vector<DeferredTask> deferredTasks;
+
+void runInLoopAfter(unsigned long delayMillis, std::function<void(void)> callback)
+{
+	deferredTasks.push_back({millis() + delayMillis, callback});
+}
+
+void processDeferredTasks()
+{
+	if (deferredTasks.empty())
+	{
+		return;
+	}
+	unsigned long now = millis();
+	for (size_t i = 0; i < deferredTasks.size();)
+	{
+		if ((long)(now - deferredTasks[i].dueMillis) >= 0)
+		{
+			std::function<void(void)> callback = deferredTasks[i].callback;
+			deferredTasks.erase(deferredTasks.begin() + i);
+			callback();
+		}
+		else
+		{
+			i++;
+		}
+	}
 }

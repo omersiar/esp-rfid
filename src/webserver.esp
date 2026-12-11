@@ -1,4 +1,4 @@
-void ICACHE_FLASH_ATTR setupWebServer() {
+void setupWebServer() {
 	server.addHandler(&ws);
 	ws.onEvent(onWsEvent);
 	server.onNotFound([](AsyncWebServerRequest *request) {
@@ -15,8 +15,8 @@ void ICACHE_FLASH_ATTR setupWebServer() {
 		}
 		if (!index) {
 			writeEvent("INFO", "updt", "Firmware update started", filename.c_str());
-			Update.runAsync(true);
-			if (!Update.begin((ESP.getFreeSketchSpace() - 0x1000) & 0xFFFFF000)) {
+			// the ESP32 writes the new firmware to the inactive OTA partition
+			if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
 				writeEvent("ERRO", "updt", "Not enough space to update","");
 				#ifdef DEBUG
 				Update.printError(Serial);
@@ -47,34 +47,34 @@ void ICACHE_FLASH_ATTR setupWebServer() {
 		}
 	});
 	server.on("/fonts/glyphicons-halflings-regular.woff", HTTP_GET, [](AsyncWebServerRequest *request) {
-		AsyncWebServerResponse *response = request->beginResponse_P(200, "font/woff", glyphicons_halflings_regular_woff_gz, glyphicons_halflings_regular_woff_gz_len);
+		AsyncWebServerResponse *response = request->beginResponse(200, "font/woff", glyphicons_halflings_regular_woff_gz, glyphicons_halflings_regular_woff_gz_len);
 		response->addHeader("Content-Encoding", "gzip");
 		request->send(response);
 	});
 	server.on("/css/required.css", HTTP_GET, [](AsyncWebServerRequest *request) {
-		AsyncWebServerResponse *response = request->beginResponse_P(200, "text/css", required_css_gz, required_css_gz_len);
+		AsyncWebServerResponse *response = request->beginResponse(200, "text/css", required_css_gz, required_css_gz_len);
 		response->addHeader("Content-Encoding", "gzip");
 		request->send(response);
 	});
 	server.on("/js/required.js", HTTP_GET, [](AsyncWebServerRequest *request) {
-		AsyncWebServerResponse *response = request->beginResponse_P(200, "text/javascript", required_js_gz, required_js_gz_len);
+		AsyncWebServerResponse *response = request->beginResponse(200, "text/javascript", required_js_gz, required_js_gz_len);
 		response->addHeader("Content-Encoding", "gzip");
 		request->send(response);
 	});
 	server.on("/js/esprfid.js", HTTP_GET, [](AsyncWebServerRequest *request) {
-		AsyncWebServerResponse *response = request->beginResponse_P(200, "text/javascript", esprfid_js_gz, esprfid_js_gz_len);
+		AsyncWebServerResponse *response = request->beginResponse(200, "text/javascript", esprfid_js_gz, esprfid_js_gz_len);
 		response->addHeader("Content-Encoding", "gzip");
 		request->send(response);
 	});
 
 	server.on("/index.html", HTTP_GET, [](AsyncWebServerRequest *request) {
-		AsyncWebServerResponse *response = request->beginResponse_P(200, "text/html", index_html_gz, index_html_gz_len);
+		AsyncWebServerResponse *response = request->beginResponse(200, "text/html", index_html_gz, index_html_gz_len);
 		response->addHeader("Content-Encoding", "gzip");
 		request->send(response);
 	});
 
 	server.on("/esprfid.htm", HTTP_GET, [](AsyncWebServerRequest *request) {
-		AsyncWebServerResponse *response = request->beginResponse_P(200, "text/html", esprfid_htm_gz, esprfid_htm_gz_len);
+		AsyncWebServerResponse *response = request->beginResponse(200, "text/html", esprfid_htm_gz, esprfid_htm_gz_len);
 		response->addHeader("Content-Encoding", "gzip");
 		request->send(response);
 	});
