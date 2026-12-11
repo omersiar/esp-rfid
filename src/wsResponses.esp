@@ -58,11 +58,9 @@ void sendUserList(int page, AsyncWebSocketClient *client)
 	}
 	float pages = i / 10.0;
 	root["haspages"] = ceil(pages);
-	size_t len = measureJson(root);
-	AsyncWebSocketMessageBuffer *buffer = ws.makeBuffer(len);
+	AsyncWebSocketMessageBuffer *buffer = makeJsonBuffer(root);
 	if (buffer)
 	{
-		serializeJson(root, (char *)buffer->get(), len + 1);
 		if (client)
 		{
 			uint32_t clientId = client->id();
@@ -71,13 +69,18 @@ void sendUserList(int page, AsyncWebSocketClient *client)
 				AsyncWebSocketClient *wsClient = ws.client(clientId);
 				if (wsClient)
 				{
-					wsClient->text(buffer);
+					wsClient->text(buffer); // takes ownership of the buffer
 					wsClient->text("{\"command\":\"result\",\"resultof\":\"userlist\",\"result\": true}");
+				}
+				else
+				{
+					delete buffer;
 				}
 			});
 		}
 		else
 		{
+			delete buffer;
 			ws.textAll("{\"command\":\"result\",\"resultof\":\"userlist\",\"result\": false}");
 		}
 	}
@@ -133,11 +136,9 @@ void sendStatus(AsyncWebSocketClient *client)
 		root["netmask"] = printIP(WiFi.subnetMask());
 	}
 
-	size_t len = measureJson(root);
-	AsyncWebSocketMessageBuffer *buffer = ws.makeBuffer(len);
+	AsyncWebSocketMessageBuffer *buffer = makeJsonBuffer(root);
 	if (buffer)
 	{
-		serializeJson(root, (char *)buffer->get(), len + 1);
 		if (client)
 		{
 			client->text(buffer);
@@ -181,11 +182,9 @@ void printScanResult(int networksFound)
 		item["enctype"] = WiFi.encryptionType(indices[i]);
 		item["hidden"] = WiFi.SSID(indices[i]).length() == 0;
 	}
-	size_t len = measureJson(root);
-	AsyncWebSocketMessageBuffer *buffer = ws.makeBuffer(len); //  creates a buffer (len + 1) for you.
+	AsyncWebSocketMessageBuffer *buffer = makeJsonBuffer(root);
 	if (buffer)
 	{
-		serializeJson(root, (char *)buffer->get(), len + 1);
 		ws.textAll(buffer);
 	}
 	WiFi.scanDelete();
@@ -196,11 +195,9 @@ void sendTime(AsyncWebSocketClient *client)
 	DynamicJsonDocument root(512);
 	root["command"] = "gettime";
 	root["epoch"] = epoch;
-	size_t len = measureJson(root);
-	AsyncWebSocketMessageBuffer *buffer = ws.makeBuffer(len);
+	AsyncWebSocketMessageBuffer *buffer = makeJsonBuffer(root);
 	if (buffer)
 	{
-		serializeJson(root, (char *)buffer->get(), len + 1);
 		if (client)
 		{
 			client->text(buffer);

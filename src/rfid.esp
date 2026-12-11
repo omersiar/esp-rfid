@@ -539,11 +539,9 @@ void rfidOutsideMessaging()
 		root["uid"] = uid;
 		root["type"] = type;
 		root["known"] = 0;
-		size_t len = measureJson(root);
-		AsyncWebSocketMessageBuffer *buffer = ws.makeBuffer(len);
+		AsyncWebSocketMessageBuffer *buffer = makeJsonBuffer(root);
 		if (buffer)
 		{
-			serializeJson(root, (char *)buffer->get(), len + 1);
 			ws.textAll(buffer);
 		}
 		mqttPublishAccess(epoch, "false", "Denied", "Unknown", uid, " ");
@@ -559,11 +557,9 @@ void rfidOutsideMessaging()
 		root["known"] = 1;
 		root["acctype"] = accountType;
 		root["user"] = username;
-		size_t len = measureJson(root);
-		AsyncWebSocketMessageBuffer *buffer = ws.makeBuffer(len);
+		AsyncWebSocketMessageBuffer *buffer = makeJsonBuffer(root);
 		if (buffer)
 		{
-			serializeJson(root, (char *)buffer->get(), len + 1);
 			ws.textAll(buffer);
 		}
 	}

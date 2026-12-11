@@ -79,6 +79,16 @@ Bounce openLockButton;
 AsyncWebServer server(80);
 AsyncWebSocket ws("/ws");
 
+// Serialize a JSON document into a WebSocket message buffer of exactly the JSON length
+// (no trailing NUL byte). The buffer is freed by client->text() / ws.textAll().
+AsyncWebSocketMessageBuffer *makeJsonBuffer(const JsonDocument &root)
+{
+	size_t len = measureJson(root);
+	std::unique_ptr<char[]> json(new char[len + 1]);
+	serializeJson(root, json.get(), len + 1);
+	return ws.makeBuffer((const uint8_t *)json.get(), len);
+}
+
 #define LEDoff HIGH
 #define LEDon LOW
 

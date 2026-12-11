@@ -204,10 +204,10 @@ void processWsMessage(WsMessage *incomingMessage)
 		if (configFile)
 		{
 			size_t len = configFile.size();
-			AsyncWebSocketMessageBuffer *buffer = ws.makeBuffer(len); //  creates a buffer (len + 1) for you.
+			AsyncWebSocketMessageBuffer *buffer = ws.makeBuffer(len);
 			if (buffer)
 			{
-				configFile.readBytes((char *)buffer->get(), len + 1);
+				configFile.readBytes((char *)buffer->get(), len);
 				client->text(buffer);
 			}
 			configFile.close();

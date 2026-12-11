@@ -106,11 +106,9 @@ void sendLogFile(int page, String fileName, int logFileType, AsyncWebSocketClien
 
 	logFile.close();
 	root["haspages"] = ceil(pages);
-	size_t len = measureJson(root);
-	AsyncWebSocketMessageBuffer *buffer = ws.makeBuffer(len);
+	AsyncWebSocketMessageBuffer *buffer = makeJsonBuffer(root);
 	if (buffer)
 	{
-		serializeJson(root, (char *)buffer->get(), len + 1);
 		client->text(buffer);
 		if (logFileType == LOGTYPE_EVENTLOG)
 			client->text("{\"command\":\"result\",\"resultof\":\"eventlist\",\"result\": true}");
@@ -244,11 +242,9 @@ void sendFileList(int page, AsyncWebSocketClient *client)
 	float pages = numFiles / FILES_PER_PAGE;
 	root["haspages"] = ceil(pages);
 
-	size_t len = measureJson(root);
-	AsyncWebSocketMessageBuffer *buffer = ws.makeBuffer(len);
+	AsyncWebSocketMessageBuffer *buffer = makeJsonBuffer(root);
 	if (buffer)
 	{
-		serializeJson(root, (char *)buffer->get(), len + 1);
 		client->text(buffer);
 		client->text("{\"command\":\"result\",\"resultof\":\"listfiles\",\"result\": true}");
 	}
