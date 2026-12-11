@@ -335,9 +335,10 @@ bool loadConfiguration(Config &config)
 		if (config.mqttAutoTopic)
 		{
 			uint8_t macAddr[6];
-			WiFi.softAPmacAddress(macAddr);
-			char topicSuffix[7];
-			sprintf(topicSuffix, "-%02x%02x%02x", macAddr[3], macAddr[4], macAddr[5]);
+			// WiFi is not started yet at this point, so read the soft-AP MAC from eFuse
+			esp_read_mac(macAddr, ESP_MAC_WIFI_SOFTAP);
+			char topicSuffix[8]; // "-xxxxxx" + terminator
+			snprintf(topicSuffix, sizeof(topicSuffix), "-%02x%02x%02x", macAddr[3], macAddr[4], macAddr[5]);
 			char *newTopic = (char *)malloc(sizeof(char) * 80);
 			strcpy(newTopic, config.mqttTopic);
 			strcat(newTopic, topicSuffix);

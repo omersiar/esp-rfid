@@ -26,6 +26,7 @@ SOFTWARE.
 
 #include "Arduino.h"
 #include <WiFi.h>
+#include <esp_system.h>
 #include <SPI.h>
 #include <ArduinoJson.h>
 #include <FS.h>
@@ -78,6 +79,25 @@ Bounce openLockButton;
 
 AsyncWebServer server(80);
 AsyncWebSocket ws("/ws");
+
+// Open a user file ("/P/<uid>") for reading. Returns an invalid File if the user does
+// not exist (checking first avoids VFS error logs on the ESP32, and an empty uid would
+// otherwise open the "/P" directory itself).
+File openUserFile(const String &uid)
+{
+	String path = "/P/" + uid;
+	if (uid.length() == 0 || !LittleFS.exists(path))
+	{
+		return File();
+	}
+	File f = LittleFS.open(path, "r");
+	if (f && f.isDirectory())
+	{
+		f.close();
+		return File();
+	}
+	return f;
+}
 
 // Serialize a JSON document into a WebSocket message buffer of exactly the JSON length
 // (no trailing NUL byte). The buffer is freed by client->text() / ws.textAll().

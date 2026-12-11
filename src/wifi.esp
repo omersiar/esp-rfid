@@ -95,8 +95,8 @@ void fallbacktoAPMode()
 	WiFi.mode(WIFI_AP);
 	uint8_t macAddr[6];
 	WiFi.softAPmacAddress(macAddr);
-	char ssid[15];
-	sprintf(ssid, "ESP-RFID-%02x%02x%02x", macAddr[3], macAddr[4], macAddr[5]);
+	char ssid[17]; // "ESP-RFID-xxxxxx" + terminator
+	snprintf(ssid, sizeof(ssid), "ESP-RFID-%02x%02x%02x", macAddr[3], macAddr[4], macAddr[5]);
 	if (WiFi.softAP(ssid))
 	{
 		ledWifiOn();
