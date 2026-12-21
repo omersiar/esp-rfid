@@ -46,6 +46,32 @@ void ICACHE_FLASH_ATTR writeLatest(String uid, String username, int acctype, int
 #define LOG_PAGE_BYTE_BUDGET 1500 // stop a page early if its lines are long, keeps the reply small
 #define LOG_MAX_LINE 400		  // longer lines are cut, a runaway line must not eat the heap
 
+// A damaged log line (flash corruption, power loss mid-write) can hold control characters or broken
+// UTF-8. Sent as is, the browser cannot parse the reply or drops the socket, so the page never loads.
+// Control characters become spaces, bytes that are not part of valid UTF-8 become '?'.
+void ICACHE_FLASH_ATTR cleanLogLine(char *s, size_t n)
+{
+	for (size_t i = 0; i < n;)
+	{
+		uint8_t c = s[i];
+		if (c < 0x20 || c == 0x7f)
+			s[i++] = ' ';
+		else if (c < 0x80)
+			i++;
+		else
+		{
+			size_t need = c >= 0xC2 && c < 0xE0 ? 1 : c >= 0xE0 && c < 0xF0 ? 2 : c >= 0xF0 && c < 0xF5 ? 3 : 0;
+			bool ok = need > 0;
+			for (size_t k = 1; ok && k <= need; k++)
+				ok = i + k < n && ((uint8_t)s[i + k] & 0xC0) == 0x80;
+			if (ok)
+				i += need + 1;
+			else
+				s[i++] = '?';
+		}
+	}
+}
+
 bool isLogFileName(const String &name)
 {
 	return name.indexOf('/', 1) < 0 &&
@@ -126,6 +152,7 @@ void ICACHE_FLASH_ATTR sendLogPage(JsonDocument &request, AsyncWebSocketClient *
 			le--;
 		if (le - ls > LOG_MAX_LINE)
 			le = ls + LOG_MAX_LINE;
+		cleanLogLine(block + ls, le - ls);
 		block[le] = 0;
 		items.add((const char *)(block + ls));
 	}

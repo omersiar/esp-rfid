@@ -680,8 +680,11 @@ function ohButton(icon, label, title, onclick) {
 
 function populateOpeningHours() {
   var openingHours = ohSchedules[ohRole];
-  var table = document.getElementById("openinghours");
-  table.innerHTML = "";
+  // a fresh table every time: the drag handlers below are added per draw, and stacked handlers
+  // undo each other (two of them toggled a cell on and straight back off)
+  var oldTable = document.getElementById("openinghours");
+  var table = oldTable.cloneNode(false);
+  oldTable.parentNode.replaceChild(table, oldTable);
   table.className = "oh-table";
   var rows = [];
   var painting = null; // true/false while dragging, null otherwise
@@ -753,7 +756,9 @@ function populateOpeningHours() {
   table.addEventListener("mouseover", function(e) {
     if (e.target.classList.contains("oh-cell")) paint(e.target);
   });
-  document.addEventListener("mouseup", function() { painting = null; });
+  if (window.ohMouseUp) document.removeEventListener("mouseup", window.ohMouseUp);
+  window.ohMouseUp = function() { painting = null; };
+  document.addEventListener("mouseup", window.ohMouseUp);
   table.addEventListener("touchstart", function(e) {
     var t = e.touches[0], c = cellFromPoint(t.clientX, t.clientY);
     if (!c) return;
