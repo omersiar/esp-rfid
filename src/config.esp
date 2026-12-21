@@ -165,6 +165,14 @@ bool ICACHE_FLASH_ATTR loadConfiguration(Config &config)
 		config.fallbackMode = network["fallbackmode"] == 1;
 	}
 	config.autoRestartIntervalSeconds = general["restart"];
+	if (general.containsKey("logdays"))
+	{
+		config.logRetentionDays = general["logdays"];
+	}
+	if (general.containsKey("logmaxkb"))
+	{
+		config.logMaxKB = general["logmaxkb"];
+	}
 	config.wifiTimeout = network["offtime"];
 	const char *bssidmac = network["bssid"];
 	if (strlen(bssidmac) > 0)

@@ -274,3 +274,143 @@ void ICACHE_FLASH_ATTR sendLatestLog(int page, String fileName, AsyncWebSocketCl
 		fileName = "/latestlog.json";
 	sendLogFile(page, fileName, LOGTYPE_LATESTLOG, client);
 }
+
+// ---------------------------------------------------------------------------
+// Log retention
+// Log files are JSON lines in chronological order (append only), so pruning
+// always means dropping a prefix of the file.
+// ---------------------------------------------------------------------------
+#define LOG_VALID_EPOCH 1577836800UL // 2020-01-01, any lower value means the clock was not synced when the line was written
+#define LOG_MAX_FILES 8				 // latestlog/eventlog plus rolled over or split copies handled per run
+#define LOG_COPY_BUFFER 256
+
+unsigned long nextLogAgeCheck = 0;	// uptime seconds
+unsigned long nextLogSizeCheck = 0; // uptime seconds
+
+// Epoch of a single log line: "timestamp" in latestlog, "time" in eventlog. 0 when unknown.
+unsigned long ICACHE_FLASH_ATTR logLineEpoch(const String &line)
+{
+	DynamicJsonDocument doc(512);
+	if (deserializeJson(doc, line))
+		return 0;
+	if (doc.containsKey("timestamp"))
+		return doc["timestamp"].as<unsigned long>();
+	return doc["time"].as<unsigned long>();
+}
+
+// Drops entries older than cutoff (0 = ignore age), then the oldest entries until at most
+// maxBytes remain (0 = ignore size). Returns the number of bytes removed.
+// Lines without a valid timestamp (written before NTP sync) are dropped only when a line
+// with a valid, expired timestamp comes after them, so they never outlive newer data.
+size_t ICACHE_FLASH_ATTR pruneLogFile(const String &name, unsigned long cutoff, size_t maxBytes)
+{
+	File f = SPIFFS.open(name, "r");
+	if (!f)
+		return 0;
+	size_t size = f.size();
+	size_t keepFrom = 0;
+
+	if (cutoff > 0)
+	{
+		while (f.available())
+		{
+			String line = f.readStringUntil('\n');
+			unsigned long t = logLineEpoch(line);
+			if (t >= LOG_VALID_EPOCH)
+			{
+				if (t >= cutoff)
+					break; // chronological order, everything after this is newer
+				keepFrom = f.position();
+			}
+			ESP.wdtFeed();
+		}
+	}
+
+	if (maxBytes > 0 && (size - keepFrom) > maxBytes)
+	{
+		f.seek(size - maxBytes);
+		f.readStringUntil('\n'); // realign to the start of the next full line
+		if (f.position() > keepFrom)
+			keepFrom = f.position();
+	}
+
+	if (keepFrom == 0)
+	{
+		f.close();
+		return 0;
+	}
+
+	if (keepFrom >= size) // nothing left to keep
+	{
+		f.close();
+		SPIFFS.remove(name);
+		return size;
+	}
+
+	FSInfo fs_info;
+	SPIFFS.info(fs_info);
+	if ((fs_info.totalBytes - fs_info.usedBytes) < (size - keepFrom) + MIN_SPIFF_BYTES)
+	{
+		f.close();
+		return 0; // not enough room to rewrite the file, try again next run
+	}
+
+	String tmpName = name + ".tmp";
+	File out = SPIFFS.open(tmpName, "w");
+	if (!out)
+	{
+		f.close();
+		return 0;
+	}
+	f.seek(keepFrom);
+	uint8_t buf[LOG_COPY_BUFFER];
+	while (f.available())
+	{
+		size_t n = f.read(buf, sizeof(buf));
+		out.write(buf, n);
+		ESP.wdtFeed();
+	}
+	out.close();
+	f.close();
+	// SPIFFS cannot rename over an existing file
+	SPIFFS.remove(name);
+	SPIFFS.rename(tmpName, name);
+	return keepFrom;
+}
+
+// Called from loop(). Does nothing until the clock is synced. The size cap is checked hourly,
+// the age rule daily (and once after every boot, e.g. after the weekly auto restart).
+void ICACHE_FLASH_ATTR logRetentionTick()
+{
+	if (epoch < (time_t)LOG_VALID_EPOCH)
+		return;
+	bool ageDue = config.logRetentionDays > 0 && uptimeSeconds >= nextLogAgeCheck;
+	bool sizeDue = config.logMaxKB > 0 && uptimeSeconds >= nextLogSizeCheck;
+	if (!ageDue && !sizeDue)
+		return;
+
+	String names[LOG_MAX_FILES];
+	int count = 0;
+	Dir dir = SPIFFS.openDir("/");
+	while (dir.next() && count < LOG_MAX_FILES)
+	{
+		String n = dir.fileName();
+		if ((n.indexOf("latestlog") >= 0 || n.indexOf("eventlog") >= 0) && !n.endsWith(".tmp"))
+			names[count++] = n;
+	}
+
+	unsigned long cutoff = ageDue ? (unsigned long)epoch - (unsigned long)config.logRetentionDays * 86400UL : 0;
+	size_t maxBytes = sizeDue ? (size_t)config.logMaxKB * 1024 : 0;
+	size_t removed = 0;
+	for (int i = 0; i < count; i++)
+	{
+		removed += pruneLogFile(names[i], cutoff, maxBytes);
+	}
+
+	if (ageDue)
+		nextLogAgeCheck = uptimeSeconds + 86400UL;
+	if (sizeDue)
+		nextLogSizeCheck = uptimeSeconds + 3600UL;
+	if (removed > 0)
+		writeEvent("INFO", "sys", "Log retention", String(removed) + " bytes removed");
+}

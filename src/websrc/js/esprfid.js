@@ -339,6 +339,8 @@ function savegeneral() {
   } else {
     config.general.restart = parseInt(document.getElementById("autorestart").value);
   }
+  config.general.logdays = Math.max(0, parseInt(document.getElementById("logdays").value) || 0);
+  config.general.logmaxkb = Math.max(0, parseInt(document.getElementById("logmaxkb").value) || 0);
   config.general.openinghours = extractOpeningHours();
   uncommited();
 }
@@ -622,6 +624,9 @@ function listgeneral() {
       $("#autorestart-custom").addClass("hidden");
     }
   });
+  // old configs have no retention keys, show the firmware defaults
+  document.getElementById("logdays").value = config.general.logdays !== undefined ? config.general.logdays : 30;
+  document.getElementById("logmaxkb").value = config.general.logmaxkb !== undefined ? config.general.logmaxkb : 64;
   populateOpeningHours();
 }
 

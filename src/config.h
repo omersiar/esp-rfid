@@ -6,6 +6,8 @@ struct Config {
     IPAddress accessPointSubnetIp;
     unsigned long activateTime[MAX_NUM_RELAYS];
     unsigned long autoRestartIntervalSeconds = 0;
+    unsigned int logRetentionDays = 30; // 0 = keep logs forever
+    unsigned int logMaxKB = 64;         // size cap per log file in KB, 0 = no cap
     unsigned long beeperInterval = 0;
     unsigned long beeperOffTime = 0;
     uint8_t beeperpin = 255;

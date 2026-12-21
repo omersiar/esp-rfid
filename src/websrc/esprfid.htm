@@ -111,6 +111,24 @@
         <br>
     </div>
     <div class="row form-group">
+        <label class="col-xs-3">Log retention (days)
+            <i style="margin-left: 10px;" class="glyphicon glyphicon-info-sign" aria-hidden="true" data-toggle="popover" data-trigger="hover" data-placement="right" data-content="Access and event log entries older than this are deleted automatically. 0 keeps logs forever. Needs a synced clock (NTP)."></i>
+        </label>
+        <span class="col-xs-9 col-md-5">
+            <input class="form-control input-sm" placeholder="30" value="30" id="logdays" type="number" min="0" max="3650">
+        </span>
+        <br>
+    </div>
+    <div class="row form-group">
+        <label class="col-xs-3">Max log size (KB)
+            <i style="margin-left: 10px;" class="glyphicon glyphicon-info-sign" aria-hidden="true" data-toggle="popover" data-trigger="hover" data-placement="right" data-content="Size cap per log file. When exceeded, the oldest entries are dropped so the flash never fills up. 0 means no cap."></i>
+        </label>
+        <span class="col-xs-9 col-md-5">
+            <input class="form-control input-sm" placeholder="64" value="64" id="logmaxkb" type="number" min="0" max="1024">
+        </span>
+        <br>
+    </div>
+    <div class="row form-group">
         <label class="col-xs-3">Opening hours<i style="margin-left: 10px;" class="glyphicon glyphicon-info-sign" aria-hidden="true" data-toggle="popover" data-trigger="hover" data-placement="right" data-content="When non-admin users can open the door."></i></label>
         <span class="col-xs-9 col-md-5">
             <table id="openinghours"></table>
