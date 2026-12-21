@@ -67,7 +67,9 @@ var config = {
           "111111111111111111111111",
           "111111111111111111111111",
           "111111111111111111111111",
-        ]
+        ],
+        "openinghoursCourier": "ffffffffffffffffffffffffffffffffffffffffff",
+        "openinghoursResident": "ffffffffffffffffffffffffffffffffffffffffff"
     },
     "mqtt": {
         "enabled": 0,
@@ -251,8 +253,7 @@ function listhardware() {
 }
 
 function listlog() {
-  logNextPos = 0; logNextPosOfPage = 0;
-  sendWebsocket("{\"command\":\"getlatestlog\", \"page\":" + page + ", \"pos\":0, \"filename\":\"" + theCurrentLogFile +"\"}");
+  getLogs("latest");
 }
 
 function listntp() {
@@ -325,6 +326,60 @@ function saventp() {
   uncommited();
 }
 
+// Role names and numbers: one place so the user table, editor, filter and log all agree.
+var ACC_TYPES = [[1, "Always"], [2, "Courier"], [3, "Resident"], [99, "Admin"], [0, "Disabled"]];
+
+function accTypeName(code) {
+  for (var i = 0; i < ACC_TYPES.length; i++) if (ACC_TYPES[i][0] === code) return ACC_TYPES[i][1];
+  return code === 98 ? "Unknown" : code;
+}
+
+function accTypeCode(name) {
+  for (var i = 0; i < ACC_TYPES.length; i++) if (ACC_TYPES[i][1] === name) return ACC_TYPES[i][0];
+}
+
+// Opening hours per role. "always" keeps the original format (7 strings of 24 flags); courier and
+// resident are stored as one string of 7 x 6 hex digits so the whole config stays small.
+var ALL_OPEN = "111111111111111111111111";
+var ohSchedules = null;
+var ohRole = "always";
+
+function ohFromHex(text) {
+  var days = [];
+  for (var d = 0; d < 7; d++) {
+    var v = text && text.length == 42 ? parseInt(text.substr(d * 6, 6), 16) : 0xFFFFFF;
+    var bits = "";
+    for (var h = 0; h < 24; h++) bits += (v >> h) & 1;
+    days.push(bits);
+  }
+  return days;
+}
+
+function ohToHex(days) {
+  return days.map(function(bits) {
+    var v = 0;
+    for (var h = 0; h < 24; h++) if (bits[h] == "1") v |= 1 << h;
+    return ("00000" + v.toString(16)).slice(-6);
+  }).join("");
+}
+
+function ohLoadSchedules() {
+  var always = [];
+  for (var d = 0; d < 7; d++) {
+    var saved = config.general.openinghours && config.general.openinghours[d];
+    always.push(saved && saved.length == 24 ? saved : ALL_OPEN);
+  }
+  ohSchedules = { always: always, courier: ohFromHex(config.general.openinghoursCourier), resident: ohFromHex(config.general.openinghoursResident) };
+  ohRole = "always";
+  document.getElementById("ohrole").value = "always";
+}
+
+function ohSelectRole(role) {
+  ohSchedules[ohRole] = extractOpeningHours();
+  ohRole = role;
+  populateOpeningHours();
+}
+
 function extractOpeningHours() {
   var rows = Array.from(document.querySelectorAll("#openinghours tr.oh-row"));
   return rows.map(function(row) {
@@ -349,7 +404,10 @@ function savegeneral() {
   }
   config.general.logdays = Math.max(0, parseInt(document.getElementById("logdays").value) || 0);
   config.general.logmaxkb = Math.max(0, parseInt(document.getElementById("logmaxkb").value) || 0);
-  config.general.openinghours = extractOpeningHours();
+  ohSchedules[ohRole] = extractOpeningHours();
+  config.general.openinghours = ohSchedules.always;
+  config.general.openinghoursCourier = ohToHex(ohSchedules.courier);
+  config.general.openinghoursResident = ohToHex(ohSchedules.resident);
   uncommited();
 }
 
@@ -621,11 +679,7 @@ function ohButton(icon, label, title, onclick) {
 }
 
 function populateOpeningHours() {
-  var openingHours = [];
-  for (var d = 0; d < 7; d++) {
-    var saved = config.general.openinghours && config.general.openinghours[d];
-    openingHours.push(saved && saved.length == 24 ? saved : "111111111111111111111111");
-  }
+  var openingHours = ohSchedules[ohRole];
   var table = document.getElementById("openinghours");
   table.innerHTML = "";
   table.className = "oh-table";
@@ -749,6 +803,7 @@ function listgeneral() {
   // old configs have no retention keys, show the firmware defaults
   document.getElementById("logdays").value = config.general.logdays !== undefined ? config.general.logdays : 30;
   document.getElementById("logmaxkb").value = config.general.logmaxkb !== undefined ? config.general.logmaxkb : 64;
+  ohLoadSchedules();
   populateOpeningHours();
 }
 
@@ -812,8 +867,95 @@ function getUsers() {
 }
 
 function getEvents() {
-  logNextPos = 0; logNextPosOfPage = 0;
-  sendWebsocketWithRetry("{\"command\":\"geteventlog\", \"page\":" + page + ", \"pos\":0, \"filename\":\"" + theCurrentLogFile +"\"}");
+  getLogs("event");
+}
+
+// Logs are read newest first, one device page at a time. The first page is shown as soon as it
+// arrives; "Load older records" asks for the page before it. The device keeps no paging state:
+// every request names the byte offset (logEnd) the records must stop at.
+var logKind = "latest";
+var logEnd = 0; // start offset of the oldest page shown, 0 when nothing older is left
+var logRequestId = 0;
+var logRequestEnd; // "end" of the request in flight, undefined for the first page
+var logRetryTimer = null;
+
+function logElement(prefix) {
+  return document.getElementById(prefix + logKind + "logbtn");
+}
+
+function requestLogPage(end) {
+  clearTimeout(logRetryTimer);
+  logRequestEnd = end;
+  var request = { command: "getlogpage", filename: theCurrentLogFile, requestid: ++logRequestId };
+  if (end !== undefined) request.end = end;
+  sendWebsocket(JSON.stringify(request));
+  var id = logRequestId;
+  // no reply (dropped message, device busy): ask again, the request is idempotent
+  logRetryTimer = setTimeout(function() {
+    if (id === logRequestId) requestLogPage(end);
+  }, 10000);
+}
+
+function getLogs(kind) {
+  logKind = kind;
+  logEnd = 0;
+  logElement("older").disabled = true;
+  logElement("save").disabled = true;
+  logElement("clear").disabled = true;
+  document.getElementById(kind + "logsummary").textContent = "";
+  requestLogPage();
+}
+
+function loadOlderLogs() {
+  if (logEnd === 0) return;
+  logElement("older").disabled = true;
+  document.getElementById("loading-img").style.display = "block";
+  requestLogPage(logEnd);
+}
+
+function receiveLogPage(obj) {
+  if (obj.requestid !== logRequestId) return; // answer to an old request, ignore
+  clearTimeout(logRetryTimer);
+  if (obj.result === false) {
+    // device out of memory or busy, try the same page again shortly
+    var id = logRequestId;
+    logRetryTimer = setTimeout(function() {
+      if (id === logRequestId) requestLogPage(logRequestEnd);
+    }, 1500);
+    return;
+  }
+  data = data.concat(obj.list);
+  var older = obj.more && obj.start < (logRequestEnd === undefined ? Infinity : logRequestEnd);
+  logEnd = older ? obj.start : 0;
+  if (obj.list.length === 0 && older) { // only a long line in this stretch, go on to the next
+    requestLogPage(logEnd);
+    return;
+  }
+  var table = FooTable.get(logKind === "latest" ? "#latestlogtable" : "#eventtable");
+  if (table) table.destroy();
+  if (logKind === "latest") initLatestLogTable(); else initEventTable();
+  document.getElementById("loading-img").style.display = "none";
+  logElement("older").disabled = logEnd === 0;
+  logElement("save").disabled = false;
+  // only the main logs can be cleared here, the others from the maintenance section
+  logElement("clear").disabled = theCurrentLogFile !== (logKind === "latest" ? "/latestlog.json" : "/eventlog.json");
+  document.getElementById(logKind + "logsummary").textContent =
+    "Showing the " + data.length + " most recent records" + (logEnd === 0 ? "" : ". Download includes the entire log.");
+}
+
+function downloadEntireLog(kind) {
+  var button = document.getElementById("save" + kind + "logbtn");
+  button.disabled = true;
+  $.ajax({ url: "/logdata", data: { filename: theCurrentLogFile }, dataType: "text", cache: false })
+    .done(function(text) {
+      var records = text.split(/\r?\n/).filter(function(line) { return line.trim().length > 0; });
+      file.type = kind === "latest" ? "esp-rfid-accesslog" : "esp-rfid-eventlog";
+      file.list = records;
+      saveLogfile(file, kind === "latest" ? "downloadLatest" : "downloadEvent",
+        kind === "latest" ? "esp-rfid-accesslog.json" : "esp-rfid-eventlog.json");
+    })
+    .fail(function() { alert("Failed to download the log, please try again."); })
+    .always(function() { button.disabled = false; });
 }
 
 function isVisible(e) {
@@ -837,9 +979,6 @@ function listSCAN(obj) {
   }
 }
 
-var logNextPosOfPage = 0; // start offset of the page being requested, reused if it has to be asked again
-var logNextPos = 0; // byte offset of the next log page, handed out by the device
-
 // Replies carry the page they answer. Anything that is not the page we are waiting for is a
 // duplicate (retry, slow reply) and must not be appended or advance the paging a second time.
 function isStalePage(obj) {
@@ -849,12 +988,11 @@ function isStalePage(obj) {
 var listRetryTimer = null;
 // the device answers result:false when it is out of memory; ask again shortly instead of hanging
 function retryListPage(resultof) {
-  var modes = { userlist: "userlist", eventlist: "geteventlog", latestlist: "getlatestlog" };
+  var modes = { userlist: "userlist" };
   if (!modes[resultof]) return false;
   clearTimeout(listRetryTimer);
   listRetryTimer = setTimeout(function() {
     var cmd = { command: modes[resultof], page: page };
-    if (modes[resultof] !== "userlist") { cmd.filename = theCurrentLogFile; cmd.pos = page === 1 ? 0 : logNextPosOfPage; }
     sendWebsocket(JSON.stringify(cmd));
   }, 1500);
   return true;
@@ -872,11 +1010,6 @@ function getnextpage(mode) {
     var commandtosend = {};
     commandtosend.command = mode;
     commandtosend.page = page;
-    if ((mode === "geteventlog") || (mode === "getlatestlog")) { 
-      commandtosend.filename = theCurrentLogFile;
-      commandtosend.pos = logNextPos;
-      logNextPosOfPage = logNextPos;
-    }
     sendWebsocketWithRetry(JSON.stringify(commandtosend));
   } else if (page == haspages) {
     backupstarted = false;
@@ -939,6 +1072,7 @@ function listStats() {
 }
 
 function getContent(contentname) {
+  clearTimeout(logRetryTimer); logRequestId++; // drop answers to a log page of the view being left
   $("#dismiss").click();
   $(".overlay").fadeOut().promise().done(function() {
     var content = $(contentname).html();
@@ -1371,18 +1505,8 @@ function initLatestLogTable() {
           "title": "Role",
           "breakpoints": "xs sm",
           "parser": function(value) {
-            if (value === 1) {
-              return "Always";
-            } else if (value === 99) {
-              return "Admin";
-            } else if (value === 0) {
-              return "Disabled";
-            } else if (value === 98) {
-              return "Unknown";
-            } else if (value === 2) {
-              return "Expired";
+              return accTypeName(value);
             }
-          }
         },
         {
           "name": "access",
@@ -1432,14 +1556,7 @@ function initUserTable() {
             "title": "Access Door " + config.hardware.doorname || "1",
             "breakpoints": "xs",
             "parser": function(value) {
-              if (value === 1) {
-                return "Always";
-              } else if (value === 99) {
-                return "Admin";
-              } else if (value === 0) {
-                return "Disabled";
-              }
-              return value;
+              return accTypeName(value);
             },
           },
           {
@@ -1448,14 +1565,7 @@ function initUserTable() {
             "breakpoints": "xs",
             "visible": false,
             "parser": function(value) {
-              if (value === 1) {
-                return "Always";
-              } else if (value === 99) {
-                return "Admin";
-              } else if (value === 0) {
-                return "Disabled";
-              }
-              return value;
+              return accTypeName(value);
             },
           },
           {
@@ -1464,14 +1574,7 @@ function initUserTable() {
             "breakpoints": "xs",
             "visible": false,
             "parser": function(value) {
-              if (value === 1) {
-                return "Always";
-              } else if (value === 99) {
-                return "Admin";
-              } else if (value === 0) {
-                return "Disabled";
-              }
-              return value;
+              return accTypeName(value);
             },
           },
           {
@@ -1480,14 +1583,7 @@ function initUserTable() {
             "breakpoints": "xs",
             "visible": false,
             "parser": function(value) {
-              if (value === 1) {
-                return "Always";
-              } else if (value === 99) {
-                return "Admin";
-              } else if (value === 0) {
-                return "Disabled";
-              }
-              return value;
+              return accTypeName(value);
             },
           },
           {
@@ -1543,9 +1639,7 @@ function initUserTable() {
               if (xnum===2) xval = values.acctype2;
               if (xnum===3) xval = values.acctype3;
               if (xnum===4) xval = values.acctype4;
-              if (xval === "Always")  return 1;
-              if (xval === "Admin")  return 99;
-              if (xval === "Disabled") return 0;
+              return accTypeCode(xval);
             }
             $editor.find("#uid").val(values.uid);
             $editor.find("#pincode").val(values.pincode);
@@ -1652,7 +1746,6 @@ function socketMessageListener(evt) {
         break;
       case "userlist":
         if (isStalePage(obj)) break;
-        if (obj.next !== undefined) logNextPos = obj.next;
         haspages = obj.haspages;
         if (haspages === 0) {
           if (!backupstarted) {
@@ -1665,27 +1758,8 @@ function socketMessageListener(evt) {
         }
         builddata(obj);
         break;
-      case "eventlist":
-        if (isStalePage(obj)) break;
-        if (obj.next !== undefined) logNextPos = obj.next;
-        haspages = obj.haspages;
-        if (haspages === 0) {
-          document.getElementById("loading-img").style.display = "none";
-          initEventTable();
-          break;
-        }
-        builddata(obj);
-        break;
-      case "latestlist":
-        if (isStalePage(obj)) break;
-        if (obj.next !== undefined) logNextPos = obj.next;
-        haspages = obj.haspages;
-        if (haspages === 0) {
-          document.getElementById("loading-img").style.display = "none";
-          initLatestLogTable();
-          break;
-        }
-        builddata(obj);
+      case "logpage":
+        receiveLogPage(obj);
         break;
       case "listfiles":
         haspages = obj.haspages;
@@ -1757,37 +1831,6 @@ function socketMessageListener(evt) {
           break;
         }
         break;
-      case "eventlist":
-        document.getElementById("saveeventlogbtn").disabled=true;
-        document.getElementById("cleareventlogbtn").disabled=true;
-        if (page < haspages && obj.result === true) {
-          getnextpage("geteventlog");
-        } else if (page === haspages) {
-          initEventTable();
-          document.getElementById("saveeventlogbtn").disabled=false;
-          // only enable delete button for main event log
-          // others need to be done from the maintenance section
-          if (theCurrentLogFile === "/eventlog.json") {
-            document.getElementById("cleareventlogbtn").disabled=false;
-          }
-          document.getElementById("loading-img").style.display = "none";
-        }
-        break;
-      case "latestlist":
-        document.getElementById("savelatestlogbtn").disabled=true; 
-        document.getElementById("clearlatestlogbtn").disabled=true; 
-        if (page < haspages && obj.result === true) {
-          getnextpage("getlatestlog");
-        } else if (page === haspages) {
-          initLatestLogTable();
-          document.getElementById("savelatestlogbtn").disabled=false; 
-          if (theCurrentLogFile === "/latestlog.json")
-          {
-            document.getElementById("clearlatestlogbtn").disabled=false; 
-          } 
-          document.getElementById("loading-img").style.display = "none";
-        }
-        break;
       case "listfiles":
         if (page < haspages && obj.result === true) {
           getnextpage("listfiles");
@@ -1840,15 +1883,11 @@ function saveLogfile(obj,anchorElement,filename) {
 }
 
 function saveevent() {
-  file.type = "esp-rfid-eventlog";
-  file.list = data;
-  saveLogfile(file,"downloadEvent","esp-rfid-eventlog.json");
+  downloadEntireLog("event");
 }
 
 function savelatest() {
-  file.type = "esp-rfid-accesslog";
-  file.list = data;
-  saveLogfile(file,"downloadLatest","esp-rfid-accesslog.json");
+  downloadEntireLog("latest");
 }
 
 function clearlatest() {
@@ -2033,8 +2072,8 @@ $(".noimp").on("click", function() {
 window.FooTable.MyFiltering = window.FooTable.Filtering.extend({
   construct: function(instance) {
     this._super(instance);
-    this.acctypes = ["1", "99", "0"];
-    this.acctypesstr = ["Always", "Admin", "Disabled"];
+    this.acctypes = ACC_TYPES.map(function(t) { return String(t[0]); });
+    this.acctypesstr = ACC_TYPES.map(function(t) { return t[1]; });
     this.def = config.hardware.doorname ? "Access to " + config.hardware.doorname : "Access Type";
     this.$acctype = null;
   },

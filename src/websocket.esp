@@ -105,17 +105,9 @@ void ICACHE_FLASH_ATTR processWsMessage(WsMessage *incomingMessage)
 	{
 		formatreq = true;
 	}
-	else if (strcmp(command, "geteventlog") == 0)
+	else if (strcmp(command, "getlogpage") == 0)
 	{
-		int page = root["page"];
-		const char *xfileName = root["filename"];
-		sendEventLog(page, root["pos"] | 0, xfileName, client);
-	}
-	else if (strcmp(command, "getlatestlog") == 0)
-	{
-		int page = root["page"];
-		const char *xfileName = root["filename"];
-		sendLatestLog(page, root["pos"] | 0, xfileName, client);
+		sendLogPage(root, client);
 	}
 	else if (strcmp(command, "listfiles") == 0)
 	{

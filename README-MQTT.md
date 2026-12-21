@@ -144,6 +144,8 @@ Command:
 * _acctype_
   * 0 = Disabled
   * 1 = Always
+  * 2 = Courier
+  * 3 = Resident
   * 99 = Admin
 
 * _validsince_
@@ -255,6 +257,7 @@ If the UID is in the users list, there can be a set of possible "access" configu
 
 * `Admin` for admin users
 * `Always` for access enabled
+* `Courier` and `Resident` for access enabled on that role's own opening hours
 * `Disabled` for access disabled
 * `Expired` for access expired
 

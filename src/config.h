@@ -40,6 +40,8 @@ struct Config {
 	int ntpInterval = 0;
     int numRelays = 1;
     char *openingHours[7];
+    uint32_t courierHours[7];  // bit h set = hour h open, one entry per weekday starting Monday
+    uint32_t residentHours[7];
     uint8_t openlockpin = 255;
     bool pinCodeRequested = false;
     bool pinCodeOnly = false;

@@ -18,6 +18,8 @@
 #define ACCESS_GRANTED 1
 #define ACCESS_ADMIN 99
 #define ACCESS_DENIED 0
+#define ACCESS_COURIER 2  // like ACCESS_GRANTED, but follows the courier opening hours
+#define ACCESS_RESIDENT 3 // like ACCESS_GRANTED, but follows the resident opening hours
 
 // Reader defines
 

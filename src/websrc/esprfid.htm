@@ -129,7 +129,7 @@
         <br>
     </div>
     <div class="row form-group">
-        <label class="col-xs-3">Opening hours<i style="margin-left: 10px;" class="glyphicon glyphicon-info-sign" aria-hidden="true" data-toggle="popover" data-trigger="hover" data-placement="right" data-content="When non-admin users can open the door. Click or drag over the hours to open or close them. Times are the device's local time, set on the Time page."></i></label>
+        <label class="col-xs-3">Opening hours<i style="margin-left: 10px;" class="glyphicon glyphicon-info-sign" aria-hidden="true" data-toggle="popover" data-trigger="hover" data-placement="right" data-content="When non-admin users can open the door. Pick a role to edit its own schedule: Always, Courier and Resident each follow their own hours. Click or drag over the hours to open or close them. Times are the device's local time, set on the Time page."></i></label>
         <span class="col-xs-9 col-md-9">
             <style scoped>
                 .oh-table { border-collapse: separate; border-spacing: 0 3px; user-select: none; -webkit-user-select: none; }
@@ -147,6 +147,13 @@
                 .oh-btn:hover { background: #eef5fb; }
                 #openinghours-tools { margin-bottom: 8px; }
             </style>
+            <div style="margin-bottom: 8px;">
+                <select id="ohrole" class="form-control input-sm" style="width: auto; display: inline-block;" onchange="ohSelectRole(this.value)">
+                    <option value="always">Always</option>
+                    <option value="courier">Courier</option>
+                    <option value="resident">Resident</option>
+                </select>
+            </div>
             <div id="openinghours-tools"></div>
             <table id="openinghours"></table>
         <br>
@@ -526,6 +533,8 @@
         </div>
         <button id="clearlatestlogbtn" disabled="true" onclick="clearlatest()" class="btn btn-primary btn-sm">Clear Log</button>
         <button id="savelatestlogbtn" disabled="true"  onclick="savelatest()"  class="btn btn-success btn-sm">Download</button>
+        <button id="olderlatestlogbtn" disabled="true" onclick="loadOlderLogs()" class="btn btn-default btn-sm">Load older records</button>
+        <p id="latestlogsummary"></p>
         <a id="downloadLatest" style="display:none"></a>
         <div style="clear:both;">
             <br>
@@ -551,6 +560,8 @@
         </div>
         <button id="cleareventlogbtn" disabled="true" onclick="clearevent()" class="btn btn-primary btn-sm">Clear Log</button>
         <button id="saveeventlogbtn"  disabled="true" onclick="saveevent()" class="btn btn-success btn-sm">Download</button>
+        <button id="oldereventlogbtn" disabled="true" onclick="loadOlderLogs()" class="btn btn-default btn-sm">Load older records</button>
+        <p id="eventlogsummary"></p>
         <a id="downloadEvent" style="display:none"></a>
         <div style="clear:both;">
             <br>
@@ -1046,13 +1057,8 @@
                         <div class="col-sm-9">
                             <select class="form-control" id="acctype" required>
                                 <option selected="selected" value="1">Always</option>
-                                <!--
-                                <option value="2">Within Selected Hours</option>
-                                <option value="3">Within Selected Days</option>
-                                <option value="4">Within Selected Days and Hours</option>
-                                <option value="5">On Weekends</option>
-                                <option value="6">On Weekdays</option>
-                                -->
+                                <option value="2">Courier</option>
+                                <option value="3">Resident</option>
                                 <option value="0">Disabled</option>
                                 <option value="99">Admin</option>
                             </select>

@@ -1,3 +1,22 @@
+#define ALL_HOURS_OPEN 0xFFFFFFUL
+
+// anything but exactly 42 hex digits leaves the role open all day, like a missing opening hours entry
+void ICACHE_FLASH_ATTR loadRoleHours(const char *text, uint32_t hours[7])
+{
+	bool valid = strlen(text) == 42;
+	for (int d = 0; valid && d < 7; d++)
+	{
+		char day[7];
+		memcpy(day, text + d * 6, 6);
+		day[6] = 0;
+		char *endPtr;
+		hours[d] = strtoul(day, &endPtr, 16);
+		valid = *endPtr == 0;
+	}
+	for (int d = 0; !valid && d < 7; d++)
+		hours[d] = ALL_HOURS_OPEN;
+}
+
 bool ICACHE_FLASH_ATTR loadConfiguration(Config &config)
 {
 	File configFile = SPIFFS.open("/config.json", "r");
@@ -11,7 +30,7 @@ bool ICACHE_FLASH_ATTR loadConfiguration(Config &config)
 	size_t size = configFile.size();
 	std::unique_ptr<char[]> buf(new char[size]);
 	configFile.readBytes(buf.get(), size);
-	DynamicJsonDocument json(2048);
+	DynamicJsonDocument json(3072);
 	auto error = deserializeJson(json, buf.get(), size);
 	if (error)
 	{
@@ -318,6 +337,10 @@ bool ICACHE_FLASH_ATTR loadConfiguration(Config &config)
 			config.openingHours[d] = strdup("111111111111111111111111");
 		}
 	}
+
+	// courier and resident schedules: 7 days of 6 hex digits (24 bits, bit h = hour h), Monday first
+	loadRoleHours(general["openinghoursCourier"] | "", config.courierHours);
+	loadRoleHours(general["openinghoursResident"] | "", config.residentHours);
 
 	config.mqttEnabled = mqtt["enabled"] == 1;
 

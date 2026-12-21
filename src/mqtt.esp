@@ -360,6 +360,12 @@ void mqttPublishAccess(time_t accesstime, String const &isknown, int types[MAX_N
 		case 1:
 			access.add("Always");
 			break;
+		case 2:
+			access.add("Courier");
+			break;
+		case 3:
+			access.add("Resident");
+			break;
 		case 99:
 			access.add("Admin");
 			break;
