@@ -99,6 +99,7 @@ unsigned long nextbeat = 0;
 time_t epoch;
 time_t lastNTPepoch;
 unsigned long lastNTPSync = 0;
+bool clockSynced = false; // true once NTP or the browser has set a plausible time
 unsigned long openDoorMillis = 0;
 unsigned long previousLoopMillis = 0;
 unsigned long previousMillis = 0;

@@ -42,4 +42,5 @@ void trySyncNTPtime(unsigned long retrySeconds)
 	}
 	
 	lastNTPepoch = epoch;
+	clockSynced = true;
 }

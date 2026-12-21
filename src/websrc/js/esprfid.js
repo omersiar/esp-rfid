@@ -133,10 +133,23 @@ function retrySendWebsocket() {
   }
 }
 
+// The device sends its own local time string, so this never depends on the browser time zone.
+var deviceTimeInfo = null;
 function deviceTime() {
-  var t = new Date(utcSeconds * 1000); // milliseconds from epoch
-  document.getElementById("device-time").innerHTML = t.toString();
+  var el = document.getElementById("device-time");
+  if (!el) return;
+  if (!deviceTimeInfo) { el.textContent = "Loading..."; return; }
+  el.textContent = deviceTimeInfo.local + " " + deviceTimeInfo.tz;
+  if (!deviceTimeInfo.synced) {
+    el.textContent += " (clock not set yet: waiting for NTP, or use Sync Browser Time)";
+  }
 }
+// keep the displayed time fresh while the Time page is open
+setInterval(function() {
+  if (document.getElementById("device-time") && $("#ntpcontent").is(":visible")) {
+    sendWebsocket("{\"command\":\"gettime\"}");
+  }
+}, 5000);
 
 function syncBrowserTime() {
   var d = new Date();
@@ -312,18 +325,12 @@ function saventp() {
 }
 
 function extractOpeningHours() {
-  // removing header row
-  var days = Array.from(document.getElementById("openinghours").getElementsByTagName("tr")).slice(1);
-  var openingHours = []
-  for(var d=0; d<7; d++) {
-    var hours = days[d].getElementsByTagName("input");
-    var dayFlags = "";
-    for(var h=0; h<24; h++) {
-      dayFlags += hours[h].checked ? "1" : "0";
-    }
-    openingHours.push(dayFlags);
-  }
-  return openingHours;
+  var rows = Array.from(document.querySelectorAll("#openinghours tr.oh-row"));
+  return rows.map(function(row) {
+    return Array.from(row.querySelectorAll(".oh-cell")).map(function(c) {
+      return c.classList.contains("on") ? "1" : "0";
+    }).join("");
+  });
 }
 
 function savegeneral() {
@@ -568,42 +575,156 @@ function listnetwork() {
 
 }
 
+var OH_ICONS = {
+  all: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>',
+  none: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"></line></svg>',
+  copy: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"></rect><path d="M5 15V6a2 2 0 0 1 2-2h9"></path></svg>'
+};
+
+function pad2(n) { return (n < 10 ? "0" : "") + n; }
+
+// "06:00-12:00, 14:00-23:00" for a 24 char flag string, "Closed" / "All day" for the extremes
+function summarizeDay(flags) {
+  if (flags.indexOf("0") < 0) return "All day";
+  if (flags.indexOf("1") < 0) return "Closed";
+  var parts = [], start = -1;
+  for (var h = 0; h <= 24; h++) {
+    var on = h < 24 && flags[h] == "1";
+    if (on && start < 0) start = h;
+    if (!on && start >= 0) { parts.push(pad2(start) + ":00-" + pad2(h) + ":00"); start = -1; }
+  }
+  return parts.join(", ");
+}
+
+function ohRowFlags(row) {
+  return Array.from(row.querySelectorAll(".oh-cell")).map(function(c) { return c.classList.contains("on") ? "1" : "0"; }).join("");
+}
+
+function ohUpdateSummary(row) {
+  row.querySelector(".oh-summary").textContent = summarizeDay(ohRowFlags(row));
+}
+
+function ohSetRow(row, flags) {
+  Array.from(row.querySelectorAll(".oh-cell")).forEach(function(c, h) { c.classList.toggle("on", flags[h] == "1"); });
+  ohUpdateSummary(row);
+}
+
+function ohButton(icon, label, title, onclick) {
+  var b = document.createElement("button");
+  b.type = "button";
+  b.className = "oh-btn";
+  b.title = title;
+  b.innerHTML = icon + "<span>" + label + "</span>";
+  b.addEventListener("click", onclick);
+  return b;
+}
+
 function populateOpeningHours() {
-  var openingHours = Array(7);
-  for(var d=0; d<7; d++) {
-    openingHours[d] = "111111111111111111111111";
+  var openingHours = [];
+  for (var d = 0; d < 7; d++) {
+    var saved = config.general.openinghours && config.general.openinghours[d];
+    openingHours.push(saved && saved.length == 24 ? saved : "111111111111111111111111");
   }
   var table = document.getElementById("openinghours");
-  if (config.general.openinghours) {
-    openingHours = config.general.openinghours.map(function(day) { return day.split("") });
+  table.innerHTML = "";
+  table.className = "oh-table";
+  var rows = [];
+  var painting = null; // true/false while dragging, null otherwise
+
+  function paint(cell) {
+    if (painting === null || cell.classList.contains("on") === painting) return;
+    cell.classList.toggle("on", painting);
+    ohUpdateSummary(cell.parentNode.parentNode);
+  }
+  function cellFromPoint(x, y) {
+    var el = document.elementFromPoint(x, y);
+    return el && el.classList && el.classList.contains("oh-cell") ? el : null;
   }
 
-  var firstRow = document.createElement("tr");
-  var spacerTh = document.createElement("th");
-  firstRow.appendChild(spacerTh);
-  for(hour = 0; hour<24; hour++) {
-    var th = document.createElement("th");
-    th.innerText = hour;
-    firstRow.appendChild(th);
+  var head = document.createElement("tr");
+  head.appendChild(document.createElement("th"));
+  var hoursTh = document.createElement("th");
+  hoursTh.className = "oh-hours";
+  for (var hh = 0; hh < 24; hh++) {
+    var tick = document.createElement("span");
+    tick.textContent = hh % 3 == 0 ? pad2(hh) : "";
+    hoursTh.appendChild(tick);
   }
-  table.appendChild(firstRow);
+  head.appendChild(hoursTh);
+  head.appendChild(document.createElement("th"));
+  table.appendChild(head);
+
   var weekDays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-
-  for(var day=0; day<7; day++) {
+  for (var day = 0; day < 7; day++) {
     var tr = document.createElement("tr");
-    var firstCol = document.createElement("td");
-    firstCol.innerHTML = "<b>" + weekDays[day] + "</b>";
-    tr.appendChild(firstCol);
-    for(var hour=0; hour<24; hour++) {
-      var td = document.createElement("td");
-      var checkbox = document.createElement("input");
-      checkbox.type = "checkbox";
-      checkbox.checked = openingHours[day][hour] == 1;
-      td.appendChild(checkbox);
-      tr.appendChild(td);
+    tr.className = "oh-row";
+    var name = document.createElement("td");
+    name.className = "oh-day";
+    name.textContent = weekDays[day];
+    tr.appendChild(name);
+
+    var strip = document.createElement("td");
+    strip.className = "oh-strip";
+    for (var h = 0; h < 24; h++) {
+      var cell = document.createElement("span");
+      cell.className = "oh-cell" + (openingHours[day][h] == "1" ? " on" : "");
+      cell.title = weekDays[day] + " " + pad2(h) + ":00-" + pad2((h + 1) % 24) + ":00";
+      strip.appendChild(cell);
     }
+    tr.appendChild(strip);
+
+    var side = document.createElement("td");
+    side.className = "oh-side";
+    var summary = document.createElement("span");
+    summary.className = "oh-summary";
+    side.appendChild(summary);
+    (function(row) {
+      side.appendChild(ohButton(OH_ICONS.all, "All", "Open all day", function() { ohSetRow(row, "111111111111111111111111"); }));
+      side.appendChild(ohButton(OH_ICONS.none, "None", "Closed all day", function() { ohSetRow(row, "000000000000000000000000"); }));
+    })(tr);
+    tr.appendChild(side);
     table.appendChild(tr);
+    rows.push(tr);
+    ohUpdateSummary(tr);
   }
+
+  // drag to paint: the first cell decides whether the stroke opens or closes hours
+  table.addEventListener("mousedown", function(e) {
+    if (!e.target.classList.contains("oh-cell")) return;
+    painting = !e.target.classList.contains("on");
+    paint(e.target);
+    e.preventDefault();
+  });
+  table.addEventListener("mouseover", function(e) {
+    if (e.target.classList.contains("oh-cell")) paint(e.target);
+  });
+  document.addEventListener("mouseup", function() { painting = null; });
+  table.addEventListener("touchstart", function(e) {
+    var t = e.touches[0], c = cellFromPoint(t.clientX, t.clientY);
+    if (!c) return;
+    painting = !c.classList.contains("on");
+    paint(c);
+    e.preventDefault();
+  }, { passive: false });
+  table.addEventListener("touchmove", function(e) {
+    var t = e.touches[0], c = cellFromPoint(t.clientX, t.clientY);
+    if (c) paint(c);
+    e.preventDefault();
+  }, { passive: false });
+  table.addEventListener("touchend", function() { painting = null; });
+
+  var bar = document.getElementById("openinghours-tools");
+  bar.innerHTML = "";
+  bar.appendChild(ohButton(OH_ICONS.copy, "Copy Monday to all days", "Apply Monday's hours to every day", function() {
+    var monday = ohRowFlags(rows[0]);
+    rows.forEach(function(r) { ohSetRow(r, monday); });
+  }));
+  bar.appendChild(ohButton(OH_ICONS.all, "Open all week", "Open 24 hours every day", function() {
+    rows.forEach(function(r) { ohSetRow(r, "111111111111111111111111"); });
+  }));
+  bar.appendChild(ohButton(OH_ICONS.none, "Close all week", "Closed every day", function() {
+    rows.forEach(function(r) { ohSetRow(r, "000000000000000000000000"); });
+  }));
 }
 
 function listgeneral() {
@@ -1542,6 +1663,7 @@ function socketMessageListener(evt) {
           break;
       case "gettime":
         utcSeconds = obj.epoch;
+        deviceTimeInfo = obj;
         deviceTime();
         break;
       case "piccscan":

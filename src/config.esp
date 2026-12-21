@@ -213,6 +213,7 @@ bool ICACHE_FLASH_ATTR loadConfiguration(Config &config)
 	configTime(0, 0, config.ntpServer);
 	// See https://github.com/nayarsystems/posix_tz_db/blob/master/zones.csv for Timezone codes for your region
 	setenv("TZ", config.tzInfo, 1);
+	tzset();
 
 	config.activateTime[0] = hardware["rtime"];
 	config.lockType[0] = hardware["ltype"];
@@ -306,9 +307,11 @@ bool ICACHE_FLASH_ATTR loadConfiguration(Config &config)
 
 	for (int d = 0; d < 7; d++)
 	{
-		if (general.containsKey("openinghours"))
+		// every day needs exactly 24 flags, anything else would index past the string
+		const char *day = general["openinghours"][d] | "";
+		if (strlen(day) == 24)
 		{
-			config.openingHours[d] = strdup(general["openinghours"][d].as<const char *>());
+			config.openingHours[d] = strdup(day);
 		}
 		else
 		{

@@ -316,10 +316,9 @@ void pinCodeRead()
 	}
 }
 
-int weekdayFromMonday(int weekdayFromSunday) {
-	// we expect weeks starting from Sunday equals to 1
-	// we return week day starting from Monday equals to 0
-	return ( weekdayFromSunday + 5 ) % 7;
+// struct tm counts days from Sunday (0), the opening hours table starts on Monday (0)
+int weekdayFromMonday(int tmWday) {
+	return (tmWday + 6) % 7;
 }
 
 
@@ -419,12 +418,17 @@ void rfidProcess()
 		unsigned long validSinceL = json["validsince"];
 		unsigned long validUntilL = json["validuntil"];
 		unsigned long nowL = epoch;
-		int hourTz = timeinfo.tm_hour;
+		// weekday and hour must come from the same local time. TimeLib weekday(epoch) is UTC,
+		// which picked the wrong day for every evening hour west of Greenwich.
+		struct tm localNow;
+		time_t nowT = epoch;
+		localtime_r(&nowT, &localNow);
+		int hourTz = localNow.tm_hour;
 
 		if (validUntilL < nowL || validSinceL > nowL)
 		{
 			processingState = expired;
-		} else if (config.openingHours[weekdayFromMonday(weekday(epoch))][hourTz] != '1')
+		} else if (config.openingHours[weekdayFromMonday(localNow.tm_wday)][hourTz] != '1')
 		{
 			processingState = notValid;
 		} else

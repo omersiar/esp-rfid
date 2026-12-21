@@ -188,6 +188,10 @@ void ICACHE_FLASH_ATTR processWsMessage(WsMessage *incomingMessage)
 		time_t t = root["epoch"];
 		epoch = t;
 		lastNTPepoch = t;
+		lastNTPSync = millis();
+		struct timeval tv = {t, 0};
+		settimeofday(&tv, nullptr); // keep time() in step, otherwise the next sync pass reverts the manual time
+		clockSynced = true;
 		sendTime(client);
 	}
 	else if (strcmp(command, "getconf") == 0)

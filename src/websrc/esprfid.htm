@@ -129,8 +129,25 @@
         <br>
     </div>
     <div class="row form-group">
-        <label class="col-xs-3">Opening hours<i style="margin-left: 10px;" class="glyphicon glyphicon-info-sign" aria-hidden="true" data-toggle="popover" data-trigger="hover" data-placement="right" data-content="When non-admin users can open the door."></i></label>
-        <span class="col-xs-9 col-md-5">
+        <label class="col-xs-3">Opening hours<i style="margin-left: 10px;" class="glyphicon glyphicon-info-sign" aria-hidden="true" data-toggle="popover" data-trigger="hover" data-placement="right" data-content="When non-admin users can open the door. Click or drag over the hours to open or close them. Times are the device's local time, set on the Time page."></i></label>
+        <span class="col-xs-9 col-md-9">
+            <style scoped>
+                .oh-table { border-collapse: separate; border-spacing: 0 3px; user-select: none; -webkit-user-select: none; }
+                .oh-table th { font-size: 10px; font-weight: normal; color: #777; }
+                .oh-hours { display: flex; width: 100%; }
+                .oh-hours span { flex: 1 1 0; text-align: left; min-width: 0; }
+                .oh-day { font-weight: bold; padding-right: 10px; white-space: nowrap; }
+                .oh-strip { display: flex; gap: 2px; min-width: 288px; }
+                .oh-cell { flex: 1 1 0; height: 22px; min-width: 10px; background: #e6e8ea; border-radius: 4px; corner-shape: squircle; cursor: pointer; touch-action: none; }
+                .oh-cell.on { background: #337ab7; }
+                .oh-cell:hover { outline: 2px solid #9cc3e6; }
+                .oh-side { padding-left: 10px; white-space: nowrap; }
+                .oh-summary { display: inline-block; min-width: 130px; font-size: 12px; color: #555; }
+                .oh-btn { display: inline-flex; align-items: center; gap: 4px; margin-right: 4px; padding: 2px 8px; font-size: 12px; color: #337ab7; background: #fff; border: 1px solid #c9d6e2; border-radius: 8px; corner-shape: squircle; cursor: pointer; }
+                .oh-btn:hover { background: #eef5fb; }
+                #openinghours-tools { margin-bottom: 8px; }
+            </style>
+            <div id="openinghours-tools"></div>
             <table id="openinghours"></table>
         <br>
         <br>
@@ -787,7 +804,7 @@
     <h6 class="text-muted">Small differences between device time and local time can be ignored. Please see <a href="https://github.com/esprfid/esp-rfid#time">documentation</a> for additional information.</h6>
 	<br>
     <div class="row form-group">
-        <label class="col-xs-3">Device Time (adjusted to local timezone)</label>
+        <label class="col-xs-3">Device Time (device local time)</label>
         <span id="device-time" class="col-xs-9 col-md-5"></span>
     </div>
     <div class="row form-group">

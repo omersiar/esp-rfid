@@ -194,6 +194,15 @@ void ICACHE_FLASH_ATTR sendTime(AsyncWebSocketClient *client)
 	DynamicJsonDocument root(512);
 	root["command"] = "gettime";
 	root["epoch"] = epoch;
+	root["synced"] = clockSynced;
+	struct tm localNow;
+	time_t nowT = epoch;
+	localtime_r(&nowT, &localNow);
+	char buf[32];
+	strftime(buf, sizeof(buf), "%a %Y-%m-%d %H:%M:%S", &localNow);
+	root["local"] = buf;
+	strftime(buf, sizeof(buf), "%Z", &localNow);
+	root["tz"] = buf;
 	size_t len = measureJson(root);
 	AsyncWebSocketMessageBuffer *buffer = ws.makeBuffer(len);
 	if (buffer)
