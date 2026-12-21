@@ -100,6 +100,8 @@ time_t epoch;
 time_t lastNTPepoch;
 unsigned long lastNTPSync = 0;
 bool clockSynced = false; // true once NTP or the browser has set a plausible time
+bool clockFromFlash = false; // time restored from the saved copy, not confirmed by NTP or the browser yet
+unsigned long nextClockSave = 0; // uptime seconds
 unsigned long openDoorMillis = 0;
 unsigned long previousLoopMillis = 0;
 unsigned long previousMillis = 0;
@@ -169,6 +171,7 @@ void ICACHE_FLASH_ATTR setup()
 	}
 
 	bool configured = false;
+	restoreClock();
 	configured = loadConfiguration(config);
 	setupMqtt();
 	setupWebServer();
@@ -251,6 +254,7 @@ void ICACHE_RAM_ATTR loop()
 	
 	trySyncNTPtime(10);
 	logRetentionTick();
+	clockSaveTick();
 
 	openLockButton.update();
 	if (config.openlockpin != 255 && openLockButton.fell())
@@ -294,6 +298,7 @@ void ICACHE_RAM_ATTR loop()
 	if (shouldReboot)
 	{
 		writeEvent("INFO", "sys", "System is going to reboot", "");
+		saveClock();
 		SPIFFS.end();
 		ESP.restart();
 	}

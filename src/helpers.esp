@@ -17,6 +17,68 @@ void ICACHE_FLASH_ATTR parseBytes(const char *str, char sep, byte *bytes, int ma
 	}
 }
 
+// How often lwIP asks the NTP server again. The core's own default is 1 hour; this keeps that as
+// the ceiling and honours a shorter Time page interval, so the clock never goes longer than an hour
+// without a correction.
+uint32_t sntp_update_delay_MS_rfc_not_less_than_15000()
+{
+	uint32_t minutes = config.ntpInterval > 0 && config.ntpInterval < 60 ? config.ntpInterval : 60;
+	return minutes * 60000UL;
+}
+
+extern "C" uint32 sntp_get_current_timestamp(); // 0 until SNTP has answered once
+
+// The ESP8266 has no battery clock, so the time is gone after every reboot until NTP answers (or
+// someone sets it in the browser). Until then it reads 1970, which makes every user look expired and
+// stops log retention. A copy of the clock is kept in the filesystem: written hourly and right
+// before a planned restart, read back at boot. After a restart the time is off by the downtime
+// (seconds for a planned restart, the length of the outage after a power cut, plus up to an hour)
+// until NTP corrects it.
+#define CLOCK_FILE "/clock"
+#define CLOCK_SAVE_SECONDS 3600UL
+
+void ICACHE_FLASH_ATTR saveClock()
+{
+	if (epoch < (time_t)LOG_VALID_EPOCH)
+		return;
+	File f = SPIFFS.open(CLOCK_FILE, "w");
+	if (f)
+	{
+		f.print((unsigned long)epoch);
+		f.close();
+	}
+}
+
+void ICACHE_FLASH_ATTR restoreClock()
+{
+	time_t now;
+	time(&now);
+	if (now >= (time_t)LOG_VALID_EPOCH)
+		return; // the system clock already has a real time
+	File f = SPIFFS.open(CLOCK_FILE, "r");
+	if (!f)
+		return;
+	unsigned long saved = f.parseInt();
+	f.close();
+	if (saved < LOG_VALID_EPOCH)
+		return;
+	struct timeval tv = {(time_t)saved, 0};
+	settimeofday(&tv, nullptr);
+	epoch = saved;
+	lastNTPepoch = saved;
+	lastNTPSync = millis();
+	clockFromFlash = true;
+}
+
+void clockSaveTick()
+{
+	if (uptimeSeconds >= nextClockSave)
+	{
+		saveClock();
+		nextClockSave = uptimeSeconds + CLOCK_SAVE_SECONDS;
+	}
+}
+
 void trySyncNTPtime(unsigned long retrySeconds)
 {
 	// If time since last sync is less then retrySeconds then update using last clock
@@ -42,5 +104,10 @@ void trySyncNTPtime(unsigned long retrySeconds)
 	}
 	
 	lastNTPepoch = epoch;
-	clockSynced = true;
+	// a time restored from flash looks plausible too, only count it as synced once SNTP has answered
+	if (!clockFromFlash || sntp_get_current_timestamp() != 0)
+	{
+		clockSynced = true;
+		clockFromFlash = false;
+	}
 }

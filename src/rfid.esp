@@ -335,10 +335,11 @@ bool roleOpenNow(int type, const struct tm &localNow) {
 	{
 	case ACCESS_GRANTED:
 		return config.openingHours[day][localNow.tm_hour] == '1';
+	// no valid time (clock not set after a boot) means the hours cannot be checked, so stay closed
 	case ACCESS_COURIER:
-		return (config.courierHours[day] >> localNow.tm_hour) & 1;
+		return epoch >= (time_t)LOG_VALID_EPOCH && ((config.courierHours[day] >> localNow.tm_hour) & 1);
 	case ACCESS_RESIDENT:
-		return (config.residentHours[day] >> localNow.tm_hour) & 1;
+		return epoch >= (time_t)LOG_VALID_EPOCH && ((config.residentHours[day] >> localNow.tm_hour) & 1);
 	}
 	return false;
 }

@@ -17,6 +17,33 @@ void ICACHE_FLASH_ATTR loadRoleHours(const char *text, uint32_t hours[7])
 		hours[d] = ALL_HOURS_OPEN;
 }
 
+// The settings that are only read when they are used (card scan, timers), so a changed value can
+// take effect without a restart. Called at boot and again when the portal saves with "live":true.
+void ICACHE_FLASH_ATTR applyLiveConfig(JsonObject general, JsonObject ntp)
+{
+	for (int d = 0; d < 7; d++)
+	{
+		// every day needs exactly 24 flags, anything else would index past the string
+		const char *day = general["openinghours"][d] | "";
+		free(config.openingHours[d]); // NULL at boot, the previous copy on a live change
+		config.openingHours[d] = strdup(strlen(day) == 24 ? day : "111111111111111111111111");
+	}
+	// courier and resident schedules: 7 days of 6 hex digits (24 bits, bit h = hour h), Monday first
+	loadRoleHours(general["openinghoursCourier"] | "", config.courierHours);
+	loadRoleHours(general["openinghoursResident"] | "", config.residentHours);
+	if (general.containsKey("logdays"))
+	{
+		config.logRetentionDays = general["logdays"];
+	}
+	if (general.containsKey("logmaxkb"))
+	{
+		config.logMaxKB = general["logmaxkb"];
+	}
+	config.ntpInterval = ntp["interval"];
+	nextLogAgeCheck = 0; // run the retention checks again soon with the new limits
+	nextLogSizeCheck = 0;
+}
+
 bool ICACHE_FLASH_ATTR loadConfiguration(Config &config)
 {
 	File configFile = SPIFFS.open("/config.json", "r");
@@ -184,14 +211,6 @@ bool ICACHE_FLASH_ATTR loadConfiguration(Config &config)
 		config.fallbackMode = network["fallbackmode"] == 1;
 	}
 	config.autoRestartIntervalSeconds = general["restart"];
-	if (general.containsKey("logdays"))
-	{
-		config.logRetentionDays = general["logdays"];
-	}
-	if (general.containsKey("logmaxkb"))
-	{
-		config.logMaxKB = general["logmaxkb"];
-	}
 	config.wifiTimeout = network["offtime"];
 	const char *bssidmac = network["bssid"];
 	if (strlen(bssidmac) > 0)
@@ -204,8 +223,7 @@ bool ICACHE_FLASH_ATTR loadConfiguration(Config &config)
 	{
 		config.ntpServer = strdup(ntp["server"]);
 	}
-	config.ntpInterval = ntp["interval"];
-	
+
 	// support for old config
 	if (ntp.containsKey("timezone"))
 	{
@@ -324,23 +342,7 @@ bool ICACHE_FLASH_ATTR loadConfiguration(Config &config)
 
 	ws.setAuthentication("admin", config.httpPass);
 
-	for (int d = 0; d < 7; d++)
-	{
-		// every day needs exactly 24 flags, anything else would index past the string
-		const char *day = general["openinghours"][d] | "";
-		if (strlen(day) == 24)
-		{
-			config.openingHours[d] = strdup(day);
-		}
-		else
-		{
-			config.openingHours[d] = strdup("111111111111111111111111");
-		}
-	}
-
-	// courier and resident schedules: 7 days of 6 hex digits (24 bits, bit h = hour h), Monday first
-	loadRoleHours(general["openinghoursCourier"] | "", config.courierHours);
-	loadRoleHours(general["openinghoursResident"] | "", config.residentHours);
+	applyLiveConfig(general, ntp);
 
 	config.mqttEnabled = mqtt["enabled"] == 1;
 

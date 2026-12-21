@@ -41,7 +41,7 @@ void addWsMessageToQueue(AsyncWebSocketClient *client, int messageSize)
 void ICACHE_FLASH_ATTR processWsMessage(WsMessage *incomingMessage)
 {
 	// We should always get a JSON object (stringfied) from browser, so parse it
-	DynamicJsonDocument root(2448);
+	DynamicJsonDocument root(3072); // a full config message must fit, with the hours of three roles
 	AsyncWebSocketClient *client = ws.client(incomingMessage->clientId);
 	if (client == NULL) // browser left (page reload, closed tab) before we got to its request
 	{
@@ -74,18 +74,24 @@ void ICACHE_FLASH_ATTR processWsMessage(WsMessage *incomingMessage)
 	}
 	else if (strcmp(command, "configfile") == 0)
 	{
+		// "live": the portal says only settings that apply without a restart were changed
+		bool live = root["live"] | false;
+		root.remove("live"); // not part of the stored config
 		File f = SPIFFS.open("/config.json", "w");
 		if (f)
 		{
-			size_t len = 0;
-			while (incomingMessage->serializedMessage[len] != '\0' && len < MAX_WS_BUFFER)
-			{
-				len++;
-			}
-			f.write(incomingMessage->serializedMessage, len);
+			size_t len = serializeJson(root, f);
 			f.close();
-			shouldReboot = true;
-			writeEvent("INFO", "sys", "Config stored in the SPIFFS", String(len) + " bytes");
+			if (live)
+			{
+				applyLiveConfig(root["general"], root["ntp"]);
+				client->text("{\"command\":\"result\",\"resultof\":\"configlive\",\"result\":true}");
+			}
+			else
+			{
+				shouldReboot = true;
+			}
+			writeEvent("INFO", "sys", live ? "Config stored and applied, no restart" : "Config stored in the SPIFFS", String(len) + " bytes");
 		}
 	}
 	else if (strcmp(command, "userlist") == 0)
@@ -190,6 +196,8 @@ void ICACHE_FLASH_ATTR processWsMessage(WsMessage *incomingMessage)
 		struct timeval tv = {t, 0};
 		settimeofday(&tv, nullptr); // keep time() in step, otherwise the next sync pass reverts the manual time
 		clockSynced = true;
+		clockFromFlash = false;
+		saveClock();
 		sendTime(client);
 	}
 	else if (strcmp(command, "getconf") == 0)

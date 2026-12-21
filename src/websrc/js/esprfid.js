@@ -567,8 +567,36 @@ function inProgress(callback) {
   }).hide().fadeIn();
 }
 
+// Settings the device applies without a restart. Everything else (pins, reader, network, MQTT...)
+// is only read at boot, so changing any of it still restarts the device.
+var LIVE_SETTINGS = {
+  general: ["openinghours", "openinghoursCourier", "openinghoursResident", "logdays", "logmaxkb"],
+  ntp: ["interval"]
+};
+var configSaved = null; // the config as the device has it, to see what changed
+
+function withoutLiveSettings(cfg) {
+  var copy = JSON.parse(JSON.stringify(cfg));
+  Object.keys(LIVE_SETTINGS).forEach(function(section) {
+    LIVE_SETTINGS[section].forEach(function(key) {
+      if (copy[section]) delete copy[section][key];
+    });
+  });
+  return JSON.stringify(copy);
+}
+
+function configNeedsRestart() {
+  return configSaved === null || withoutLiveSettings(config) !== withoutLiveSettings(configSaved);
+}
+
 function commit() {
-  inProgress("commit");
+  if (configNeedsRestart()) {
+    inProgress("commit");
+    return;
+  }
+  var message = JSON.parse(JSON.stringify(config));
+  message.live = true;
+  sendWebsocket(JSON.stringify(message));
 }
 
 function handleAP() {
@@ -1737,6 +1765,10 @@ function initUserTable() {
   }
 }
 
+function rebootDevice() {
+  if (confirm("Reboot the device now? Unsaved changes are lost.")) restartESP();
+}
+
 function restartESP() {
   inProgress("restart");
 }
@@ -1800,6 +1832,7 @@ function socketMessageListener(evt) {
         if (!('useridstoragemode' in config.hardware)) config.hardware.useridstoragemode = "hexadecimal";
         if (!('removeparitybits' in config.hardware)) config.hardware.removeparitybits = true;
         if ('numrelays' in config.hardware) numRelays = config.hardware["numrelays"]; else config.hardware["numrelays"] = numRelays;
+        configSaved = JSON.parse(JSON.stringify(config));
         break;
       default:
         break;
@@ -1810,6 +1843,13 @@ function socketMessageListener(evt) {
     if (isStalePage(obj)) return;
     if (obj.result === false && retryListPage(obj.resultof)) return;
     switch (obj.resultof) {
+      case "configlive":
+        configSaved = JSON.parse(JSON.stringify(config));
+        $("#revcommit").modal("hide");
+        $("#commit").fadeOut(200, function() {
+          $(this).css("background", "#dff0d8").html("<h6>Saved and applied, no restart needed.</h6>").fadeIn(300).delay(4000).fadeOut(800);
+        });
+        break;
       case "latestlog":
         if (obj.result === false) {
           logdata = [];
