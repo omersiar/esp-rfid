@@ -312,6 +312,7 @@ size_t ICACHE_FLASH_ATTR pruneLogFile(const String &name, unsigned long cutoff, 
 
 	if (cutoff > 0)
 	{
+		bool foundNewer = false;
 		while (f.available())
 		{
 			String line = f.readStringUntil('\n');
@@ -319,11 +320,19 @@ size_t ICACHE_FLASH_ATTR pruneLogFile(const String &name, unsigned long cutoff, 
 			if (t >= LOG_VALID_EPOCH)
 			{
 				if (t >= cutoff)
+				{
+					foundNewer = true;
 					break; // chronological order, everything after this is newer
+				}
 				keepFrom = f.position();
 			}
 			ESP.wdtFeed();
 		}
+		// Spoofed or wrong NTP time (plain UDP) could make every entry look expired.
+		// Age pruning must never empty a file: no entry newer than the cutoff means
+		// the clock is suspect, so keep everything and let the size cap do the work.
+		if (!foundNewer)
+			keepFrom = 0;
 	}
 
 	if (maxBytes > 0 && (size - keepFrom) > maxBytes)
