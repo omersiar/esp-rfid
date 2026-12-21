@@ -383,6 +383,24 @@
         </span>
     </div>
     <div class="row form-group">
+        <label class="col-xs-3">Access granted LED<i style="margin-left: 10px;" class="glyphicon glyphicon-info-sign" aria-hidden="true" data-toggle="popover" data-trigger="hover" data-placement="right" data-content="Optional. Lights the green LED on the keypad for a few seconds when a card or PIN opens the door (output goes low to light it, like the other LED pins). Needs the keypad&#39;s green LED wire on this pin."></i></label>
+        <span class="col-xs-9 col-md-5">
+              <select class="form-control input-sm" id="accessgrantedpin">
+                <option selected="selected" value="255">None</option>
+                <option value="0">GPIO-0</option>
+                <option value="1">GPIO-1</option>
+                <option value="2">GPIO-2</option>
+                <option value="4">GPIO-4</option>
+                <option value="5">GPIO-5</option>
+                <option value="12">GPIO-12</option>
+                <option value="13">GPIO-13</option>
+                <option value="14">GPIO-14</option>
+                <option value="15">GPIO-15</option>
+                <option value="16">GPIO-16</option>
+              </select>
+        </span>
+    </div>
+    <div class="row form-group">
         <label class="col-xs-3">Access denied LED<i style="margin-left: 10px;" class="glyphicon glyphicon-info-sign" aria-hidden="true" data-toggle="popover" data-trigger="hover" data-placement="right" data-content="Choose &quot;Access denied LED&quot; pin"></i></label>
         <span class="col-xs-9 col-md-5">
               <select class="form-control input-sm" id="accessdeniedpin">
@@ -568,6 +586,20 @@
             <br>
         </div>
     </div>
+</div>
+<div id="livelogcontent">
+    <br>
+    <br>
+    <legend>Live Log</legend>
+    <p class="text-muted">What the device is doing right now: events, card scans, relay changes, web requests and any time the main loop stalls. Lines come from the device's memory and are lost on restart.</p>
+    <div style="margin-bottom: 8px;">
+        <button id="livelogpause" type="button" onclick="toggleLiveLog()" class="btn btn-default btn-sm"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-2px;margin-right:6px"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg><span>Pause</span></button>
+        <button type="button" onclick="clearLiveLog()" class="btn btn-default btn-sm"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-2px;margin-right:6px"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/></svg>Clear</button>
+        <label style="margin-left: 12px; font-weight: normal;"><input type="checkbox" id="livelogscroll" checked> Follow newest</label>
+        <span id="livelogstatus" class="text-muted" style="margin-left: 12px; font-size: 12px;"></span>
+    </div>
+    <div id="livelogbox" style="height: 60vh; overflow-y: auto; font-family: monospace; font-size: 12px; background: #fff; border: 1px solid #ddd; border-radius: 8px; corner-shape: squircle; padding: 8px;"></div>
+    <br>
 </div>
 <div id="logmaintenancecontent">
     <br>
@@ -824,9 +856,26 @@
         </div>
     </div>
     <div class="row form-group">
-        <label class="col-xs-3">NTP Server<i style="margin-left: 10px;" class="glyphicon glyphicon-info-sign" aria-hidden="true" data-toggle="popover" data-trigger="hover" data-placement="right" data-content="The server for the time sync. Choose nearest server for better accuracy, see ntp.org for servers nearby."></i></label>
+        <label class="col-xs-3">Require NTP confirmation<i style="margin-left: 10px;" class="glyphicon glyphicon-info-sign" aria-hidden="true" data-toggle="popover" data-trigger="hover" data-placement="right" data-content="When on, after a restart the Courier and Resident schedules stay closed until the time is confirmed by NTP or by Sync Browser Time. When off, the time kept from before the restart is used straight away. Applies without a restart."></i></label>
         <span class="col-xs-9 col-md-5">
-              <input class="form-control input-sm" placeholder="eg. pool.ntp.org" value="pool.ntp.org" id="ntpserver" type="text">
+              <input id="ntprequireconfirm" type="checkbox">
+              </span>
+        <br>
+    </div>
+    <div class="row form-group">
+        <label class="col-xs-3">NTP Server<i style="margin-left: 10px;" class="glyphicon glyphicon-info-sign" aria-hidden="true" data-toggle="popover" data-trigger="hover" data-placement="right" data-content="Where the time comes from. Gateway asks your router (it must serve NTP, as a UniFi gateway does). The others are public ntp.org pools and need internet and DNS. Changing it restarts the device."></i></label>
+        <span class="col-xs-9 col-md-5">
+              <select class="form-control input-sm" id="ntpserver">
+                <option value="gateway">Gateway (your router)</option>
+                <option value="pool.ntp.org">pool.ntp.org (worldwide)</option>
+                <option value="north-america.pool.ntp.org">north-america.pool.ntp.org</option>
+                <option value="us.pool.ntp.org">us.pool.ntp.org</option>
+                <option value="europe.pool.ntp.org">europe.pool.ntp.org</option>
+                <option value="asia.pool.ntp.org">asia.pool.ntp.org</option>
+                <option value="oceania.pool.ntp.org">oceania.pool.ntp.org</option>
+                <option value="south-america.pool.ntp.org">south-america.pool.ntp.org</option>
+                <option value="africa.pool.ntp.org">africa.pool.ntp.org</option>
+              </select>
               </span>
         <br>
     </div>

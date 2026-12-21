@@ -1,4 +1,31 @@
 void extern mqttPublishEvent(JsonDocument *root);
+void liveLog(const String &msg);
+
+// Event lines wait in RAM and reach /eventlog.json in one batch once the door has been quiet for a few
+// seconds. A SPIFFS append took 350 to 1100 ms (seen in the Live Log on every login), which delayed card scans.
+#define EVENTQ_LINES 6
+#define EVENTQ_LEN 200
+char eventQueue[EVENTQ_LINES][EVENTQ_LEN];
+int eventQueued = 0;
+
+void flushEventQueue(bool force = false)
+{
+	if (eventQueued == 0)
+		return;
+	if (!force && lastDoorActivity != 0 && millis() - lastDoorActivity < 5000UL)
+		return;
+	unsigned long started = millis();
+	int n = eventQueued;
+	eventQueued = 0; // before the write: liveLog/writeEvent calls from in here must not re-enter
+	File eventlog = SPIFFS.open("/eventlog.json", "a");
+	for (int i = 0; i < n; i++)
+	{
+		eventlog.print(eventQueue[i]);
+		eventlog.print("\n");
+	}
+	eventlog.close();
+	liveLog("Event log write: " + String(n) + " lines, " + String(millis() - started) + " ms");
+}
 
 void ICACHE_FLASH_ATTR writeEvent(String type, String src, String desc, String data)
 {
@@ -8,6 +35,7 @@ void ICACHE_FLASH_ATTR writeEvent(String type, String src, String desc, String d
 	root["desc"] = desc;
 	root["data"] = data;
 	root["time"] = epoch;
+	liveLog(type + " " + src + ": " + desc + (data.length() ? " | " + data : ""));
 	if (config.mqttEvents && config.mqttEnabled) // log to MQTT
 	{
 		root["cmd"] = "event";
@@ -16,10 +44,18 @@ void ICACHE_FLASH_ATTR writeEvent(String type, String src, String desc, String d
 	}
 	else // log to file
 	{
-		File eventlog = SPIFFS.open("/eventlog.json", "a");
-		serializeJson(root, eventlog);
-		eventlog.print("\n");
-		eventlog.close();
+		if (eventQueued >= EVENTQ_LINES)
+			flushEventQueue(true);
+		size_t len = serializeJson(root, eventQueue[eventQueued], EVENTQ_LEN);
+		if (len > 0 && len < EVENTQ_LEN - 1)
+			eventQueued++;
+		else // too long for a slot: write it now
+		{
+			File eventlog = SPIFFS.open("/eventlog.json", "a");
+			serializeJson(root, eventlog);
+			eventlog.print("\n");
+			eventlog.close();
+		}
 	}
 #ifdef DEBUG
 	Serial.println("[ " + type + " ] " + src + " | " + desc + " | " + data);
@@ -72,6 +108,28 @@ void ICACHE_FLASH_ATTR cleanLogLine(char *s, size_t n)
 	}
 }
 
+// Requests the browser gave up on. A stuck device gets a pile of retries; when it recovers these are dropped
+// instead of being answered one by one.
+#define LOG_CANCEL_SLOTS 8
+unsigned long logCancelled[LOG_CANCEL_SLOTS];
+int logCancelNext = 0;
+
+void logCancelRequest(unsigned long id)
+{
+	if (id != 0)
+		logCancelled[logCancelNext++ % LOG_CANCEL_SLOTS] = id;
+}
+
+bool logRequestCancelled(unsigned long id)
+{
+	if (id == 0)
+		return false;
+	for (int i = 0; i < LOG_CANCEL_SLOTS; i++)
+		if (logCancelled[i] == id)
+			return true;
+	return false;
+}
+
 bool isLogFileName(const String &name)
 {
 	return name.indexOf('/', 1) < 0 &&
@@ -104,6 +162,8 @@ void ICACHE_FLASH_ATTR sendLogPage(JsonDocument &request, AsyncWebSocketClient *
 	if (!block || (length && (!logFile.seek(from) || logFile.readBytes(block, length) != length)))
 	{
 		free(block);
+		if (logFile)
+			logFile.close(); // an open handle left behind would make the next opens fail
 		client->text(failure); // bad name, file error or no heap: the page asks again or gives up
 		return;
 	}
@@ -156,13 +216,13 @@ void ICACHE_FLASH_ATTR sendLogPage(JsonDocument &request, AsyncWebSocketClient *
 		block[le] = 0;
 		items.add((const char *)(block + ls));
 	}
-	free(block);
-	root["start"] = start;
+	root["start"] = start; // block stays allocated until the reply is serialised: the lines in the document point into it
 	root["more"] = start > 0;
 	root["result"] = true;
 
 	if (root.overflowed())
 	{
+		free(block);
 		client->text(failure);
 		return;
 	}
@@ -171,10 +231,14 @@ void ICACHE_FLASH_ATTR sendLogPage(JsonDocument &request, AsyncWebSocketClient *
 	if (buffer)
 	{
 		serializeJson(root, (char *)buffer->get(), len + 1);
+		free(block);
 		client->text(buffer);
 	}
 	else
+	{
+		free(block);
 		client->text(failure);
+	}
 }
 
 void ICACHE_FLASH_ATTR logMaintenance(String action, String filename, AsyncWebSocketClient *client)
@@ -354,8 +418,19 @@ size_t ICACHE_FLASH_ATTR pruneLogFile(const String &name, unsigned long cutoff, 
 	size_t size = f.size();
 	size_t keepFrom = 0;
 
-	if (cutoff > 0)
+	// Size cap first, it is one seek. The age scan below then only reads what is left (at most
+	// maxBytes) instead of every line of a log that may have grown for months without a clock.
+	if (maxBytes > 0 && size > maxBytes)
 	{
+		f.seek(size - maxBytes);
+		f.readStringUntil('\n'); // realign to the start of the next full line
+		keepFrom = f.position();
+	}
+
+	if (cutoff > 0 && keepFrom < size)
+	{
+		size_t base = keepFrom;
+		f.seek(base);
 		bool foundNewer = false;
 		while (f.available())
 		{
@@ -376,15 +451,7 @@ size_t ICACHE_FLASH_ATTR pruneLogFile(const String &name, unsigned long cutoff, 
 		// Age pruning must never empty a file: no entry newer than the cutoff means
 		// the clock is suspect, so keep everything and let the size cap do the work.
 		if (!foundNewer)
-			keepFrom = 0;
-	}
-
-	if (maxBytes > 0 && (size - keepFrom) > maxBytes)
-	{
-		f.seek(size - maxBytes);
-		f.readStringUntil('\n'); // realign to the start of the next full line
-		if (f.position() > keepFrom)
-			keepFrom = f.position();
+			keepFrom = base;
 	}
 
 	if (keepFrom == 0)
@@ -437,6 +504,17 @@ void ICACHE_FLASH_ATTR logRetentionTick()
 {
 	if (epoch < (time_t)LOG_VALID_EPOCH)
 		return;
+	// Never while the door was used in the last minute or the portal is being used: pruning rewrites
+	// files and holds the loop for seconds. It still runs soon after, the checks repeat every pass.
+	if ((lastDoorActivity != 0 && millis() - lastDoorActivity < 60000UL) || (lastPortalActivity != 0 && millis() - lastPortalActivity < 10000UL))
+		return;
+	// not in the first minute with a valid clock: the page that just set it is still loading, and the
+	// first pass can have a lot to prune
+	static unsigned long retentionStart = 0;
+	if (retentionStart == 0)
+		retentionStart = uptimeSeconds + 60;
+	if (uptimeSeconds < retentionStart)
+		return;
 	bool ageDue = config.logRetentionDays > 0 && uptimeSeconds >= nextLogAgeCheck;
 	bool sizeDue = config.logMaxKB > 0 && uptimeSeconds >= nextLogSizeCheck;
 	if (!ageDue && !sizeDue)
@@ -454,11 +532,20 @@ void ICACHE_FLASH_ATTR logRetentionTick()
 
 	unsigned long cutoff = ageDue ? (unsigned long)epoch - (unsigned long)config.logRetentionDays * 86400UL : 0;
 	size_t maxBytes = sizeDue ? (size_t)config.logMaxKB * 1024 : 0;
-	size_t removed = 0;
-	for (int i = 0; i < count; i++)
+	// one file per call: pruning rewrites a file, and doing them all in one go froze the web server
+	static int fileIndex = 0;
+	static size_t removed = 0;
+	if (fileIndex < count)
 	{
-		removed += pruneLogFile(names[i], cutoff, maxBytes);
+		unsigned long started = millis();
+		size_t freed = pruneLogFile(names[fileIndex], cutoff, maxBytes);
+		removed += freed;
+		liveLog("Retention " + names[fileIndex] + ": " + String(freed) + " bytes removed, " + String(millis() - started) + " ms");
+		fileIndex++;
+		if (fileIndex < count)
+			return;
 	}
+	fileIndex = 0;
 
 	if (ageDue)
 		nextLogAgeCheck = uptimeSeconds + 86400UL;
@@ -466,4 +553,5 @@ void ICACHE_FLASH_ATTR logRetentionTick()
 		nextLogSizeCheck = uptimeSeconds + 3600UL;
 	if (removed > 0)
 		writeEvent("INFO", "sys", "Log retention", String(removed) + " bytes removed");
+	removed = 0;
 }

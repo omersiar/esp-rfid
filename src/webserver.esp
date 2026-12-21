@@ -14,6 +14,7 @@ void ICACHE_FLASH_ATTR setupWebServer() {
 			return;
 		}
 		if (!index) {
+			firmwareUpdating = true;
 			writeEvent("INFO", "updt", "Firmware update started", filename.c_str());
 			Update.runAsync(true);
 			if (!Update.begin((ESP.getFreeSketchSpace() - 0x1000) & 0xFFFFF000)) {
@@ -32,6 +33,7 @@ void ICACHE_FLASH_ATTR setupWebServer() {
 			}
 		}
 		if (final) {
+			firmwareUpdating = false;
 			if (Update.end(true)) {
 				writeEvent("INFO", "updt", "Firmware update is finished", "");
 #ifdef DEBUG

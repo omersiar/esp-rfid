@@ -31,6 +31,7 @@ enum RfidProcessingStates
 	cancelled
 };
 
+bool doorReleased = false; // set while a card or PIN is processed: some relay is going to open
 RfidStates rfidState = waitingRfid;
 RfidProcessingStates processingState = waitingProcessing;
 
@@ -329,7 +330,10 @@ bool isTimedRole(int type) {
 	return type == ACCESS_GRANTED || type == ACCESS_COURIER || type == ACCESS_RESIDENT;
 }
 
+// Timed roles (Courier, Resident) need a set clock (checked by the caller); Admin is never timed.
 bool roleOpenNow(int type, const struct tm &localNow) {
+	if (config.ntpRequireConfirm && clockFromFlash)
+		return false; // restored clock, NTP has not confirmed it yet
 	int day = weekdayFromMonday(localNow.tm_wday);
 	switch (type)
 	{
@@ -513,12 +517,23 @@ void rfidProcess()
 			{
 				activateRelay[currentRelay] = true;
 			}
+			if (activateRelay[currentRelay])
+				doorReleased = true;
 		}
 	}
 }
 
 void rfidOutsideMessaging()
 {
+	// green keypad light only when a door was really released (a valid user outside their hours is not)
+	if (doorReleased && (processingState == valid || processingState == validAdmin))
+		ledAccessGrantedOn();
+	doorReleased = false;
+	if (processingState != waitingProcessing)
+	{
+		const char *outcome = processingState == valid ? "access granted" : processingState == validAdmin ? "admin access granted" : processingState == expired ? "expired" : processingState == wrongPincode ? "wrong pin code" : processingState == notValid ? "no access" : processingState == unknown ? "unknown card" : "cancelled";
+		liveLog("Card " + uid + " " + username + ": " + outcome);
+	}
 	if (processingState == valid)
 	{
 		ws.textAll("{\"command\":\"giveAccess\"}");
@@ -643,6 +658,8 @@ void rfidLoop()
 	rfidRead();
 	pinCodeRead();
 	rfidProcess();
+	if (processingState != waitingProcessing)
+		lastDoorActivity = millis();
 	handleRelays(); // unlock first, then log and notify
 	rfidOutsideMessaging();
 	cleanRfidLoop();

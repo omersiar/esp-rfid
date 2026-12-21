@@ -1,4 +1,5 @@
 #define MAX_WS_BUFFER 2048
+#define LOW_HEAP_BLOCK 8000 // below this largest free block, portal list requests are turned away
 
 char wsBuffer[MAX_WS_BUFFER];
 
@@ -63,6 +64,7 @@ void ICACHE_FLASH_ATTR processWsMessage(WsMessage *incomingMessage)
 	}
 	// Web Browser sends some commands, check which command is given
 	const char *command = root["command"];
+	strlcpy(wsLastCommand, command ? command : "?", sizeof(wsLastCommand));
 	// Check whatever the command is and act accordingly
 	if (strcmp(command, "remove") == 0)
 	{
@@ -97,7 +99,10 @@ void ICACHE_FLASH_ATTR processWsMessage(WsMessage *incomingMessage)
 	else if (strcmp(command, "userlist") == 0)
 	{
 		int page = root["page"];
-		sendUserList(page, client);
+		if (ESP.getMaxFreeBlockSize() < LOW_HEAP_BLOCK) // keep the memory for the door, the page asks again
+			client->text(String("{\"command\":\"result\",\"resultof\":\"userlist\",\"page\":") + page + ",\"result\":false}");
+		else
+			sendUserList(page, client);
 	}
 	else if (strcmp(command, "status") == 0)
 	{
@@ -111,9 +116,22 @@ void ICACHE_FLASH_ATTR processWsMessage(WsMessage *incomingMessage)
 	{
 		formatreq = true;
 	}
+	else if (strcmp(command, "getlivelog") == 0)
+	{
+		sendLiveLog(root, client);
+	}
+	else if (strcmp(command, "cancellogpage") == 0)
+	{
+		logCancelRequest(root["requestid"] | 0UL);
+	}
 	else if (strcmp(command, "getlogpage") == 0)
 	{
-		sendLogPage(root, client);
+		if (logRequestCancelled(root["requestid"] | 0UL))
+			; // the browser gave up on this one
+		else if (ESP.getMaxFreeBlockSize() < LOW_HEAP_BLOCK)
+			client->text(String("{\"command\":\"logpage\",\"requestid\":") + (unsigned long)(root["requestid"] | 0) + ",\"result\":false}");
+		else
+			sendLogPage(root, client);
 	}
 	else if (strcmp(command, "listfiles") == 0)
 	{
@@ -197,7 +215,8 @@ void ICACHE_FLASH_ATTR processWsMessage(WsMessage *incomingMessage)
 		settimeofday(&tv, nullptr); // keep time() in step, otherwise the next sync pass reverts the manual time
 		clockSynced = true;
 		clockFromFlash = false;
-		saveClock();
+		bool saved = saveClock();
+		liveLog(String("Time set from browser: ") + String((unsigned long)t) + (saved ? ", saved to flash" : ", flash write failed (kept in RTC memory)"));
 		sendTime(client);
 	}
 	else if (strcmp(command, "getconf") == 0)
@@ -269,10 +288,21 @@ void ICACHE_FLASH_ATTR onWsEvent(AsyncWebSocket *server, AsyncWebSocketClient *c
 
 void processWsQueue()
 {
-	while (wsMessageQueue != NULL)
+	// One message per pass of loop(): the card reader and the relays run between two portal requests,
+	// so a burst of requests (a page loading its users, the browser retrying) cannot hold the door up.
+	if (wsMessageQueue != NULL)
 	{
 		WsMessage *messageToProcess = wsMessageQueue;
 		wsMessageQueue = messageToProcess->nextMessage;
+		wsLastCommand[0] = 0;
+		unsigned long started = millis();
 		processWsMessage(messageToProcess);
+		unsigned long took = millis() - started;
+		// the page polls the live log and status all the time: only note those when they are slow
+		bool chatty = strcmp(wsLastCommand, "getlivelog") == 0 || strcmp(wsLastCommand, "status") == 0 || strcmp(wsLastCommand, "gettime") == 0;
+		if (!chatty)
+			lastPortalActivity = millis();
+		if (wsLastCommand[0] && (!chatty || took >= 100))
+			liveLog(String("WS ") + wsLastCommand + ", " + String(took) + " ms");
 	}
 }

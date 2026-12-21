@@ -1,6 +1,7 @@
 struct Config {
     int relayPin[MAX_NUM_RELAYS];
     uint8_t accessdeniedpin = 255;
+    uint8_t accessgrantedpin = 255;
     bool accessPointMode = false;
     IPAddress accessPointIp;
     IPAddress accessPointSubnetIp;
@@ -38,6 +39,7 @@ struct Config {
     bool networkHidden = false;
     char *ntpServer = NULL;
 	int ntpInterval = 0;
+	bool ntpRequireConfirm = false; // timed roles stay closed on a restored clock until NTP or the browser confirms it
     int numRelays = 1;
     char *openingHours[7];
     uint32_t courierHours[7];  // bit h set = hour h open, one entry per weekday starting Monday

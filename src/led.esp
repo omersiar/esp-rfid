@@ -1,4 +1,22 @@
 unsigned long accessdeniedOffTime = 0;
+unsigned long accessgrantedOffTime = 0;
+
+// Green light on the keypad: on while the door is released, so a right card or PIN is confirmed on the reader
+void ledAccessGrantedOn()
+{
+	if (config.accessgrantedpin != 255)
+	{
+		unsigned long ms = config.activateTime[0] > 3000 ? config.activateTime[0] : 3000;
+		accessgrantedOffTime = millis() + ms;
+		digitalWrite(config.accessgrantedpin, LEDon);
+	}
+}
+
+void ledAccessGrantedOff()
+{
+	if (config.accessgrantedpin != 255 && (long)(millis() - accessgrantedOffTime) > 0 && digitalRead(config.accessgrantedpin) == LEDon)
+		digitalWrite(config.accessgrantedpin, LEDoff);
+}
 
 void ledWaitingOn()
 {

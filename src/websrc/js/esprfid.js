@@ -48,6 +48,7 @@ var config = {
         "openlockpin": 255,
         "doorbellpin": 255,
         "accessdeniedpin": 255,
+        "accessgrantedpin": 255,
         "useridstoragemode": "hexadecimal",
         "requirepincodeafterrfid": 1,
         "allowpincodeonly": 0,
@@ -83,8 +84,9 @@ var config = {
         "mqttlog": 0
     },
     "ntp": {
-        "server": "pool.ntp.org",
+        "server": "gateway",
         "interval": 30,
+        "requireconfirm": false,
         "tzinfo": ""
     }
 };
@@ -114,13 +116,20 @@ function sendWebsocketWithRetry(msg) {
     message: msg,
     timestamp: Date.now()
   });
+  scheduleWebsocketRetry();
+}
 
-  setTimeout(function(){
-    retrySendWebsocket();
-  }, 10000);
+// One retry timer at a time: every send and every retry used to start its own timer chain, so the
+// timers piled up and the page re-sent requests to a struggling device over and over.
+var websocketRetryTimer = null;
+function scheduleWebsocketRetry() {
+  if (websocketRetryTimer === null) {
+    websocketRetryTimer = setTimeout(retrySendWebsocket, 10000);
+  }
 }
 
 function retrySendWebsocket() {
+  websocketRetryTimer = null;
   if(websocketMessagesToRetry.length > 0) {
     var now = Date.now();
     var oldestMessage = websocketMessagesToRetry[0];
@@ -128,10 +137,7 @@ function retrySendWebsocket() {
       sendWebsocketWithRetry(oldestMessage.message);
       websocketMessagesToRetry.shift();
     }
-
-    setTimeout(function(){
-      retrySendWebsocket();
-    }, 10000);
+    scheduleWebsocketRetry();
   }
 }
 
@@ -142,10 +148,34 @@ function deviceTime() {
   if (!el) return;
   if (!deviceTimeInfo) { el.textContent = "Loading..."; return; }
   el.textContent = deviceTimeInfo.local + " " + deviceTimeInfo.tz;
-  if (!deviceTimeInfo.synced) {
+  if (deviceTimeInfo.restored) {
+    el.textContent += " (kept from before the restart, waiting for NTP to confirm; Courier and Resident stay closed until then)";
+  } else if (!deviceTimeInfo.synced) {
     el.textContent += " (clock not set yet: waiting for NTP, or use Sync Browser Time)";
   }
 }
+// Date and time under the version number in the sidebar. The device sends its local time every minute;
+// in between the page counts seconds itself, so it never depends on the browser's own time zone.
+var sidebarClock = null;
+function updateSidebarClock(obj) {
+  var m = /(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)/.exec(obj.local || "");
+  if (!m) return;
+  var localAsUtc = Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]) / 1000;
+  sidebarClock = { epoch: obj.epoch, offset: localAsUtc - obj.epoch, at: Date.now(), tz: obj.tz || "", synced: obj.synced, restored: obj.restored };
+  renderSidebarClock();
+}
+function renderSidebarClock() {
+  var el = document.getElementById("maintime");
+  if (!el || !sidebarClock) return;
+  var secs = sidebarClock.epoch + Math.floor((Date.now() - sidebarClock.at) / 1000) + sidebarClock.offset;
+  var iso = new Date(secs * 1000).toISOString();
+  el.textContent = iso.slice(0, 10) + " " + iso.slice(11, 19) + " " + sidebarClock.tz + (sidebarClock.synced ? (sidebarClock.restored ? " (unconfirmed)" : "") : " (not set)");
+}
+setInterval(renderSidebarClock, 1000);
+setInterval(function() {
+  if (websock && websock.readyState === 1) sendWebsocket("{\"command\":\"gettime\"}");
+}, 60000);
+
 // keep the displayed time fresh while the Time page is open
 setInterval(function() {
   if (document.getElementById("device-time") && $("#ntpcontent").is(":visible")) {
@@ -223,6 +253,7 @@ function listhardware() {
   document.getElementById("doorbellpin").value = config.hardware.doorbellpin;
   document.getElementById("openlockpin").value = config.hardware.openlockpin;
   document.getElementById("accessdeniedpin").value = config.hardware.accessdeniedpin;
+  document.getElementById("accessgrantedpin").value = config.hardware.accessgrantedpin;
   document.getElementById("useridstoragemode").value = config.hardware.useridstoragemode;
   document.getElementById("requirepincodeafterrfid").checked = config.hardware.requirepincodeafterrfid;
   document.getElementById("allowpincodeonly").checked = config.hardware.allowpincodeonly;
@@ -259,7 +290,14 @@ function listlog() {
 function listntp() {
   sendWebsocket("{\"command\":\"gettime\"}");
 
-  document.getElementById("ntpserver").value = config.ntp.server;
+  var ntpSel = document.getElementById("ntpserver");
+  if (!Array.prototype.some.call(ntpSel.options, function(o) { return o.value === config.ntp.server; })) {
+    var extra = document.createElement("option"); // a server set before this list existed: keep it
+    extra.value = extra.textContent = config.ntp.server;
+    ntpSel.appendChild(extra);
+  }
+  ntpSel.value = config.ntp.server;
+  document.getElementById("ntprequireconfirm").checked = !!config.ntp.requireconfirm;
   document.getElementById("intervals").value = config.ntp.interval;
   document.getElementById("DropDownTimezone").value = config.ntp.tzinfo;
   deviceTime();
@@ -302,6 +340,7 @@ function savehardware() {
   config.hardware.doorbellpin = parseInt(document.getElementById("doorbellpin").value);
   config.hardware.openlockpin = parseInt(document.getElementById("openlockpin").value);
   config.hardware.accessdeniedpin = parseInt(document.getElementById("accessdeniedpin").value);
+  config.hardware.accessgrantedpin = parseInt(document.getElementById("accessgrantedpin").value);
   config.hardware.beeperpin = parseInt(document.getElementById("beeperpin").value);
   config.hardware.ledwaitingpin = parseInt(document.getElementById("ledwaitingpin").value);
   config.hardware.doorname = document.getElementById("doorname").value;
@@ -319,6 +358,7 @@ function savehardware() {
 }
 
 function saventp() {
+  config.ntp.requireconfirm = document.getElementById("ntprequireconfirm").checked;
   config.ntp.server = document.getElementById("ntpserver").value;
   config.ntp.interval = parseInt(document.getElementById("intervals").value);
   config.ntp.tzinfo = document.getElementById("DropDownTimezone").value;
@@ -571,7 +611,7 @@ function inProgress(callback) {
 // is only read at boot, so changing any of it still restarts the device.
 var LIVE_SETTINGS = {
   general: ["openinghours", "openinghoursCourier", "openinghoursResident", "logdays", "logmaxkb"],
-  ntp: ["interval"]
+  ntp: ["interval", "requireconfirm"]
 };
 var configSaved = null; // the config as the device has it, to see what changed
 
@@ -911,6 +951,8 @@ var logEnd = 0; // start offset of the oldest page shown, 0 when nothing older i
 var logRequestId = 0;
 var logRequestEnd; // "end" of the request in flight, undefined for the first page
 var logRetryTimer = null;
+var logRetries = 0; // retries in a row without an answer
+var LOG_MAX_RETRIES = 3;
 
 function logElement(prefix) {
   return document.getElementById(prefix + logKind + "logbtn");
@@ -925,13 +967,36 @@ function requestLogPage(end) {
   var id = logRequestId;
   // no reply (dropped message, device busy): ask again, the request is idempotent
   logRetryTimer = setTimeout(function() {
-    if (id === logRequestId) requestLogPage(end);
+    if (id === logRequestId) retryLogPage(end, id);
   }, 10000);
+}
+
+// the device has not answered: ask again a few times, then say so and tell the device to drop the requests
+function retryLogPage(end, id) {
+  if (logRetries < LOG_MAX_RETRIES) {
+    logRetries++;
+    requestLogPage(end);
+    return;
+  }
+  giveUpLogPage(id);
+}
+
+function giveUpLogPage(id) {
+  clearTimeout(logRetryTimer);
+  sendWebsocket(JSON.stringify({ command: "cancellogpage", requestid: id }));
+  logRequestId++; // any late answer is now ignored
+  var box = document.getElementById("loading-img");
+  box.innerHTML = "<h5>The device is not responding. It restarts itself if it stays stuck for more than 10 seconds; please wait a minute, then try again.</h5>" +
+    "<button type=\"button\" class=\"btn btn-default btn-sm\" onclick=\"getLogs(logKind)\">" +
+    "<svg viewBox=\"0 0 24 24\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\" style=\"vertical-align:-2px;margin-right:6px\"><path d=\"M3 12a9 9 0 1 0 3-6.7\"/><path d=\"M3 4v5h5\"/></svg>Try again</button>";
+  box.style.display = "block";
 }
 
 function getLogs(kind) {
   logKind = kind;
   logEnd = 0;
+  logRetries = 0;
+  document.getElementById("loading-img").innerHTML = "<h5>Please wait while fetching data...<span id=\"loadpages\"></span></h5><br>";
   logElement("older").disabled = true;
   logElement("save").disabled = true;
   logElement("clear").disabled = true;
@@ -953,10 +1018,11 @@ function receiveLogPage(obj) {
     // device out of memory or busy, try the same page again shortly
     var id = logRequestId;
     logRetryTimer = setTimeout(function() {
-      if (id === logRequestId) requestLogPage(logRequestEnd);
+      if (id === logRequestId) retryLogPage(logRequestEnd, id);
     }, 1500);
     return;
   }
+  logRetries = 0;
   data = data.concat(obj.list);
   var older = obj.more && obj.start < (logRequestEnd === undefined ? Infinity : logRequestEnd);
   logEnd = older ? obj.start : 0;
@@ -1102,9 +1168,11 @@ function listStats() {
   document.getElementById("systemname").innerHTML = ajaxobj.hostname;
   document.getElementById("systemnamedevice").innerHTML = ajaxobj.hostname;
   $("#mainver").text(version);
+  sendWebsocket("{\"command\":\"gettime\"}");
 }
 
 function getContent(contentname) {
+  stopLiveLog();
   clearTimeout(logRetryTimer); logRequestId++; // drop answers to a log page of the view being left
   $("#dismiss").click();
   $(".overlay").fadeOut().promise().done(function() {
@@ -1127,6 +1195,9 @@ function getContent(contentname) {
           break;
         case "#hardwarecontent":
           listhardware();
+          break;
+        case "#livelogcontent":
+          startLiveLog();
           break;
         case "#logmaintenancecontent":
           page = 1;
@@ -1765,6 +1836,82 @@ function initUserTable() {
   }
 }
 
+// Live log page: ask the device for lines newer than the last one seen every two seconds. The device
+// keeps no state about the page, so leaving the page just stops asking.
+var liveLogTimer = null;
+var liveLogBoot = 0;
+var liveLogSeen = 0;
+var liveLogPaused = false;
+var LIVELOG_MAX_LINES = 500;
+
+function stopLiveLog() {
+  clearTimeout(liveLogTimer);
+  liveLogTimer = null;
+}
+
+function startLiveLog() {
+  stopLiveLog();
+  liveLogBoot = 0;
+  liveLogSeen = 0;
+  liveLogPaused = false;
+  pollLiveLog();
+}
+
+function pollLiveLog() {
+  if (!document.getElementById("livelogbox")) { // page left
+    stopLiveLog();
+    return;
+  }
+  if (!liveLogPaused && websock && websock.readyState === 1) {
+    sendWebsocket(JSON.stringify({ command: "getlivelog", boot: liveLogBoot, since: liveLogSeen }));
+  }
+  clearTimeout(liveLogTimer);
+  liveLogTimer = setTimeout(pollLiveLog, 2000);
+}
+
+function liveLogAppend(text, cls) {
+  var box = document.getElementById("livelogbox");
+  if (!box) return;
+  var row = document.createElement("div");
+  row.textContent = text; // text, never HTML: log lines can hold user names
+  if (cls) row.className = cls;
+  box.appendChild(row);
+  while (box.childNodes.length > LIVELOG_MAX_LINES) box.removeChild(box.firstChild);
+}
+
+function receiveLiveLog(obj) {
+  var box = document.getElementById("livelogbox");
+  if (!box || liveLogPaused) return;
+  if (obj.boot !== liveLogBoot) {
+    if (liveLogBoot !== 0) liveLogAppend("--- device restarted ---", "text-danger");
+    liveLogBoot = obj.boot;
+  }
+  obj.list.forEach(function(line) {
+    var s = Math.floor(line.t / 1000);
+    var stamp = pad2(Math.floor(s / 3600)) + ":" + pad2(Math.floor(s / 60) % 60) + ":" + pad2(s % 60);
+    var cls = /^(WARN|ERRO)/.test(line.m) || /stalled/.test(line.m) ? "text-danger" : "";
+    liveLogAppend(stamp + "  " + line.m, cls);
+  });
+  liveLogSeen = obj.seq;
+  document.getElementById("livelogstatus").textContent = "Device free memory " + obj.heap + " bytes, largest block " + obj.maxblock + " bytes. Times are device uptime.";
+  if (document.getElementById("livelogscroll").checked) box.scrollTop = box.scrollHeight;
+  if (obj.more) { // more waiting on the device: do not sit out the whole interval
+    clearTimeout(liveLogTimer);
+    liveLogTimer = setTimeout(pollLiveLog, 150);
+  }
+}
+
+function toggleLiveLog() {
+  liveLogPaused = !liveLogPaused;
+  document.querySelector("#livelogpause span").textContent = liveLogPaused ? "Resume" : "Pause";
+  if (!liveLogPaused) pollLiveLog();
+}
+
+function clearLiveLog() {
+  var box = document.getElementById("livelogbox");
+  if (box) box.innerHTML = "";
+}
+
 function rebootDevice() {
   if (confirm("Reboot the device now? Unsaved changes are lost.")) restartESP();
 }
@@ -1777,6 +1924,9 @@ function socketMessageListener(evt) {
   var obj = JSON.parse(evt.data);
   if (obj.hasOwnProperty("command")) {
     switch (obj.command) {
+      case "livelog":
+        receiveLiveLog(obj);
+        break;
       case "status":
         ajaxobj = obj;
         getContent("#statuscontent");
@@ -1810,6 +1960,7 @@ function socketMessageListener(evt) {
       case "gettime":
         utcSeconds = obj.epoch;
         deviceTimeInfo = obj;
+        updateSidebarClock(obj);
         deviceTime();
         break;
       case "piccscan":
@@ -1825,6 +1976,7 @@ function socketMessageListener(evt) {
         if (!('maxOpenDoorTime' in config.hardware)) config.hardware.maxOpenDoorTime = 0;
         if (!('doorbellpin' in config.hardware)) config.hardware.doorbellpin = 255;
         if (!('accessdeniedpin' in config.hardware)) config.hardware.accessdeniedpin = 255;
+        if (!('accessgrantedpin' in config.hardware)) config.hardware.accessgrantedpin = 255;
         if (!('openlockpin' in config.hardware)) config.hardware.openlockpin = 255;
         if (!('beeperpin' in config.hardware)) config.hardware.beeperpin = 255;
         if (!('ledwaitingpin' in config.hardware)) config.hardware.ledwaitingpin = 255;
@@ -2087,6 +2239,10 @@ $("#ntp").click(function() {
 });
 $("#users").click(function() {
   getContent("#userscontent");
+});
+$("#livelog").click(function() {
+  getContent("#livelogcontent");
+  return false;
 });
 $("#latestlog").click(function() {
   theCurrentLogFile="/latestlog.json";

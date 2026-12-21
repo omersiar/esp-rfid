@@ -11,6 +11,7 @@ void ICACHE_FLASH_ATTR sendUserList(int page, AsyncWebSocketClient *client)
 	int first = (page - 1) * 10;
 	int last = page * 10;
 	int i = 0;
+	uint32_t clientId = client ? client->id() : 0;
 	while (dir.next())
 	{
 		if (i >= first && i < last)
@@ -21,8 +22,10 @@ void ICACHE_FLASH_ATTR sendUserList(int page, AsyncWebSocketClient *client)
 			item["uid"] = uid;
 			File f = SPIFFS.open(dir.fileName(), "r");
 			size_t size = f.size();
-			std::unique_ptr<char[]> buf(new (std::nothrow) char[size]);
-			if (!buf) // low heap: skip this user instead of crashing, the list shows the uid only
+			// a user file is a couple of hundred bytes: an empty or huge one is damaged, reading it
+			// can stall the loop long enough for the hardware watchdog to reset the device
+			std::unique_ptr<char[]> buf(size > 0 && size <= 1024 ? new (std::nothrow) char[size] : nullptr);
+			if (!buf) // damaged file or low heap: skip this user instead of crashing, the list shows the uid only
 			{
 				f.close();
 				i++;
@@ -55,39 +58,33 @@ void ICACHE_FLASH_ATTR sendUserList(int page, AsyncWebSocketClient *client)
 			}
 		}
 		i++;
+		ESP.wdtFeed();
 		yield();
 	}
 	float pages = i / 10.0;
 	root["haspages"] = ceil(pages);
+	if (client)
+	{
+		// the loop above yields: a reloaded page closes its websocket and frees the old client
+		client = ws.client(clientId);
+		if (!client)
+			return;
+	}
 	size_t len = measureJson(root);
 	AsyncWebSocketMessageBuffer *buffer = ws.makeBuffer(len);
 	if (buffer)
 	{
 		serializeJson(root, (char *)buffer->get(), len + 1);
+		// Hand the buffer over at once and never delete it here: the library frees every made buffer
+		// that no message holds yet on any websocket ACK, so the old 50 ms timer sent freed memory,
+		// which corrupted the heap (silent websocket, then Hardware WDT reset).
 		if (client)
 		{
-			// Resolve the client again when the timer fires: a reloaded page closes its
-			// websocket and the old client object is freed, using it then reset the device.
-			uint32_t clientId = client->id();
-			String resultMsg = "{\"command\":\"result\",\"resultof\":\"userlist\",\"page\":" + String(page) + ",\"result\": true}";
-			wsMessageTicker.once_ms_scheduled(50, [clientId, buffer, resultMsg]() {
-				AsyncWebSocketClient *c = ws.client(clientId);
-				if (c)
-				{
-					c->text(buffer);
-					c->text(resultMsg);
-				}
-				else
-				{
-					delete buffer;
-				}
-			});
+			client->text(buffer);
+			client->text("{\"command\":\"result\",\"resultof\":\"userlist\",\"page\":" + String(page) + ",\"result\": true}");
 		}
 		else
-		{
-			delete buffer;
 			ws.textAll("{\"command\":\"result\",\"resultof\":\"userlist\",\"result\": false}");
-		}
 	}
 	else
 	{
@@ -223,6 +220,7 @@ void ICACHE_FLASH_ATTR sendTime(AsyncWebSocketClient *client)
 	root["command"] = "gettime";
 	root["epoch"] = epoch;
 	root["synced"] = clockSynced;
+	root["restored"] = clockFromFlash && config.ntpRequireConfirm;
 	struct tm localNow;
 	time_t nowT = epoch;
 	localtime_r(&nowT, &localNow);

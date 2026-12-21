@@ -40,6 +40,7 @@ void ICACHE_FLASH_ATTR applyLiveConfig(JsonObject general, JsonObject ntp)
 		config.logMaxKB = general["logmaxkb"];
 	}
 	config.ntpInterval = ntp["interval"];
+	config.ntpRequireConfirm = ntp["requireconfirm"] | false;
 	nextLogAgeCheck = 0; // run the retention checks again soon with the new limits
 	nextLogSizeCheck = 0;
 }
@@ -107,6 +108,16 @@ bool ICACHE_FLASH_ATTR loadConfiguration(Config &config)
 		if (config.doorbellpin != 255)
 		{
 			pinMode(config.doorbellpin, INPUT);
+		}
+	}
+
+	if (hardware.containsKey("accessgrantedpin"))
+	{
+		config.accessgrantedpin = hardware["accessgrantedpin"];
+		if (config.accessgrantedpin != 255)
+		{
+			pinMode(config.accessgrantedpin, OUTPUT);
+			digitalWrite(config.accessgrantedpin, LEDoff);
 		}
 	}
 
@@ -223,6 +234,8 @@ bool ICACHE_FLASH_ATTR loadConfiguration(Config &config)
 	{
 		config.ntpServer = strdup(ntp["server"]);
 	}
+	else
+		config.ntpServer = strdup("gateway");
 
 	// support for old config
 	if (ntp.containsKey("timezone"))
@@ -247,7 +260,7 @@ bool ICACHE_FLASH_ATTR loadConfiguration(Config &config)
 		config.tzInfo = (char *) malloc(strlen(ntp["tzinfo"]) * sizeof(char));
 		config.tzInfo = strdup(ntp["tzinfo"]);
 	}
-	configTime(0, 0, config.ntpServer);
+	applyNtpServer();
 	// See https://github.com/nayarsystems/posix_tz_db/blob/master/zones.csv for Timezone codes for your region
 	setenv("TZ", config.tzInfo, 1);
 	tzset();

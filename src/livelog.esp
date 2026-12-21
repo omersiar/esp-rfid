@@ -1,0 +1,173 @@
+// Live log: the last few things the device did, for the Live Log page in the portal.
+// A small ring buffer in RAM. The page asks for new lines every couple of seconds
+// ("getlivelog", with the sequence number it has seen), so the device keeps no list of viewers and
+// sends nothing when nobody is looking.
+
+#define LIVELOG_LINES 20
+#define LIVELOG_LEN 88
+#define LIVELOG_PER_REPLY 10 // keeps a reply well inside its 2560 byte JSON document
+
+char liveLogText[LIVELOG_LINES][LIVELOG_LEN];
+unsigned long liveLogMillis[LIVELOG_LINES];
+uint32_t liveLogSeq = 0;	// sequence number of the newest line, the first line is 1
+uint32_t liveLogBootId = 1; // changes at every boot so the page can tell the device restarted
+unsigned long liveLogNextBeat = 0;
+unsigned long liveLogMaxLoop = 0;
+char wsLastCommand[24] = ""; // command being handled, for the "took N ms" lines
+
+void liveLog(const String &msg)
+{
+	liveLogSeq++;
+	uint32_t slot = liveLogSeq % LIVELOG_LINES;
+	strlcpy(liveLogText[slot], msg.c_str(), LIVELOG_LEN);
+	cleanLogLine(liveLogText[slot], strlen(liveLogText[slot])); // control characters and broken UTF-8 would break the JSON reply
+	liveLogMillis[slot] = millis();
+}
+
+void liveLogInit()
+{
+	liveLogBootId = ((ESP.getCycleCount() ^ micros()) & 0x7FFFFFFF) | 1; // stays exact as a JSON number in the browser
+}
+
+// called every pass of loop() with the time since the previous pass
+void liveLogTick(unsigned long loopMs)
+{
+	if (loopMs > liveLogMaxLoop)
+		liveLogMaxLoop = loopMs;
+	if (loopMs > 300)
+		liveLog("Loop stalled for " + String(loopMs) + " ms");
+	if (uptimeSeconds >= liveLogNextBeat)
+	{
+		liveLog("Alive: heap " + String(ESP.getFreeHeap()) + ", largest block " + String(ESP.getMaxFreeBlockSize()) + ", slowest loop " + String(liveLogMaxLoop) + " ms");
+		liveLogMaxLoop = 0;
+		liveLogNextBeat = uptimeSeconds + 30;
+	}
+}
+
+// Stall guard: the main loop must come back within STALL_LIMIT_MS. A ticker (it runs outside the loop) checks
+// a heartbeat once a second; if the loop has not come round, the device restarts itself instead of waiting
+// for a power cycle. The restart is recorded in RTC memory and written to the event log after the boot.
+#define STALL_LIMIT_MS 10000UL
+#define STALL_UPDATE_LIMIT_MS 60000UL // a firmware upload writes flash in chunks and may be slower
+#define STALL_RTC_BLOCK 104
+#define STALL_RTC_MAGIC 0x53544C31UL
+#define STALL_MAX_RESTARTS 3 // in a row, then the guard stops restarting: a boot loop would keep the door down
+#define STALL_CLEAR_AFTER_MS 600000UL // healthy this long: the restart count starts again
+
+struct StallRecord
+{
+	uint32_t magic;
+	uint32_t restarts;	 // restarts caused by the guard in a row
+	uint32_t stalledMs;	 // how long the loop was stuck before the last guard restart, 0 once reported
+};
+
+volatile unsigned long loopHeartbeat = 0;
+bool firmwareUpdating = false;
+Ticker stallTicker;
+
+void stallRecordRead(StallRecord &r)
+{
+	ESP.rtcUserMemoryRead(STALL_RTC_BLOCK, (uint32_t *)&r, sizeof(r));
+	if (r.magic != STALL_RTC_MAGIC)
+	{
+		r.magic = STALL_RTC_MAGIC;
+		r.restarts = 0;
+		r.stalledMs = 0;
+	}
+}
+
+void stallRecordWrite(StallRecord &r)
+{
+	ESP.rtcUserMemoryWrite(STALL_RTC_BLOCK, (uint32_t *)&r, sizeof(r));
+}
+
+// Ticker callback: runs even while the loop is stuck. Keep it free of SPIFFS work.
+void stallCheck()
+{
+	if (formatreq || shouldReboot)
+		return;
+	unsigned long now = millis();
+	unsigned long gap = now - loopHeartbeat;
+	unsigned long limit = firmwareUpdating ? STALL_UPDATE_LIMIT_MS : STALL_LIMIT_MS;
+	StallRecord r;
+	if (gap < limit)
+	{
+		static bool cleared = false;
+		if (!cleared && now > STALL_CLEAR_AFTER_MS)
+		{
+			cleared = true;
+			stallRecordRead(r);
+			if (r.restarts != 0)
+			{
+				r.restarts = 0;
+				stallRecordWrite(r);
+			}
+		}
+		return;
+	}
+	stallRecordRead(r);
+	if (r.restarts >= STALL_MAX_RESTARTS)
+		return; // stop restarting: a person has to look at it
+	r.restarts++;
+	r.stalledMs = gap;
+	stallRecordWrite(r);
+	ESP.restart();
+}
+
+void stallGuardStart()
+{
+	loopHeartbeat = millis();
+	stallTicker.attach_ms(1000, stallCheck);
+}
+
+// after a boot: say in the event log why the device restarted itself
+void stallReportAfterRestart()
+{
+	StallRecord r;
+	stallRecordRead(r);
+	if (r.stalledMs == 0)
+		return;
+	String msg = "Auto restart: loop stalled for " + String(r.stalledMs / 1000) + " s";
+	writeEvent("WARN", "sys", msg, "restart " + String(r.restarts) + " in a row");
+	r.stalledMs = 0;
+	stallRecordWrite(r);
+}
+
+void sendLiveLog(JsonDocument &request, AsyncWebSocketClient *client)
+{
+	uint32_t since = request["since"] | 0;
+	uint32_t boot = request["boot"].as<uint32_t>(); // not | 0: that default is an int and rejects ids above 2^31
+	uint32_t oldest = liveLogSeq >= LIVELOG_LINES ? liveLogSeq - LIVELOG_LINES + 1 : 1;
+	if (boot != liveLogBootId || since > liveLogSeq)
+		since = 0; // the device restarted since the page last asked: start from what it has now
+	if (since + 1 < oldest)
+		since = oldest - 1; // the page fell behind and the older lines are gone
+
+	DynamicJsonDocument root(2560);
+	root["command"] = "livelog";
+	root["boot"] = liveLogBootId;
+	root["now"] = millis();
+	root["heap"] = ESP.getFreeHeap();
+	root["maxblock"] = ESP.getMaxFreeBlockSize();
+	JsonArray list = root.createNestedArray("list");
+	uint32_t last = since;
+	for (uint32_t s = since + 1; s <= liveLogSeq && list.size() < LIVELOG_PER_REPLY; s++)
+	{
+		uint32_t slot = s % LIVELOG_LINES;
+		JsonObject line = list.createNestedObject();
+		line["t"] = liveLogMillis[slot];
+		line["m"] = (const char *)liveLogText[slot]; // not copied: serialised below, before the ring can change
+		last = s;
+	}
+	root["seq"] = last;
+	root["more"] = last < liveLogSeq;
+	if (root.overflowed())
+		return; // the page just asks again
+	size_t len = measureJson(root);
+	AsyncWebSocketMessageBuffer *buffer = ws.makeBuffer(len);
+	if (buffer)
+	{
+		serializeJson(root, (char *)buffer->get(), len + 1);
+		client->text(buffer);
+	}
+}
