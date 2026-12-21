@@ -40,82 +40,83 @@ void ICACHE_FLASH_ATTR writeLatest(String uid, String username, int acctype, int
 	latestlog.close();
 }
 
-size_t lastPos; // position counter for fast seek
 #define LOGTYPE_LATESTLOG 0
 #define LOGTYPE_EVENTLOG 1
 #define ITEMS_PER_PAGE 10
 #define FILES_PER_PAGE 10.0
 #define MIN_SPIFF_BYTES 4096
+#define LOG_PAGE_BYTE_BUDGET 1500 // stop a page early if its lines are long, keeps the reply small
+#define LOG_MAX_LINE 400		  // longer lines are cut, a runaway line must not eat the heap
 
-void ICACHE_FLASH_ATTR sendLogFile(int page, String fileName, int logFileType, AsyncWebSocketClient *client)
+// Pages are addressed by byte offset (pos) that the browser got back as "next" from the previous
+// page. The old version kept one global position on the device, so a retried request, a second
+// browser tab or a reload returned the wrong lines.
+void ICACHE_FLASH_ATTR sendLogFile(int page, size_t pos, String fileName, int logFileType, AsyncWebSocketClient *client)
 {
-
-	// if we are reading the first page then we reset
-	// the position counter
-
-	if (page == 1)
-		lastPos = 0;
-	float pages;
-	DynamicJsonDocument root(2048);
-	if (logFileType == LOGTYPE_EVENTLOG)
-		root["command"] = "eventlist";
-	if (logFileType == LOGTYPE_LATESTLOG)
-		root["command"] = "latestlist";
+	const char *listName = logFileType == LOGTYPE_EVENTLOG ? "eventlist" : "latestlist";
+	DynamicJsonDocument root(2560);
+	root["command"] = listName;
 	root["page"] = page;
 	JsonArray items = root.createNestedArray("list");
 
-	File logFile;
-
 	if (!SPIFFS.exists(fileName))
 	{
-		logFile = SPIFFS.open(fileName, "w");
-		logFile.close();
+		File created = SPIFFS.open(fileName, "w");
+		created.close();
 	}
 
-	logFile = SPIFFS.open(fileName, "r");
-
-	// move the file pointer to the last known position
-
-	logFile.seek(lastPos);
-	int numLines = 0;
-
-	// read in 10 lines or until EOF whatever happens first
-
-	while (logFile.available() && (numLines < ITEMS_PER_PAGE))
+	File logFile = SPIFFS.open(fileName, "r");
+	if (!logFile)
 	{
-		String item = String();
-		item = logFile.readStringUntil('\n');
+		client->text("{\"command\":\"result\",\"resultof\":\"" + String(listName) + "\",\"page\":" + String(page) + ",\"result\": false}");
+		return;
+	}
+	size_t fileSize = logFile.size();
+	if (pos > fileSize)
+		pos = fileSize;
+	logFile.seek(pos);
+
+	int numLines = 0;
+	size_t budget = 0;
+	while (logFile.available() && numLines < ITEMS_PER_PAGE && budget < LOG_PAGE_BYTE_BUDGET)
+	{
+		String item = logFile.readStringUntil('\n');
+		if (item.length() > LOG_MAX_LINE)
+			item.remove(LOG_MAX_LINE);
+		budget += item.length() + 8;
 		items.add(item);
 		numLines++;
+		yield();
 	}
 
-	// remember the last position
+	size_t nextPos = logFile.position();
+	bool more = logFile.available() > 0;
+	logFile.close();
 
-	lastPos = logFile.position();
-
-	// calculate the number of remaining pages
-
-	if (logFile.available()) // tell bootstrap footable on the client side that there are more pages to come
+	// total pages is a guess from the average page size so far, the last page corrects it
+	float pages = page;
+	if (more)
 	{
-		float bytesPerPageRoughly = (lastPos / page);
-		float totalPagesRoughly = logFile.size() / bytesPerPageRoughly;
+		float bytesPerPage = (float)nextPos / page;
+		float totalPagesRoughly = fileSize / (bytesPerPage > 0 ? bytesPerPage : 1);
 		pages = totalPagesRoughly <= page ? page + 1 : totalPagesRoughly;
 	}
-	else
-		pages = page; // this was the last page
-
-	logFile.close();
+	root["pos"] = pos;
+	root["next"] = nextPos;
 	root["haspages"] = ceil(pages);
+
 	size_t len = measureJson(root);
 	AsyncWebSocketMessageBuffer *buffer = ws.makeBuffer(len);
 	if (buffer)
 	{
 		serializeJson(root, (char *)buffer->get(), len + 1);
 		client->text(buffer);
-		if (logFileType == LOGTYPE_EVENTLOG)
-			client->text("{\"command\":\"result\",\"resultof\":\"eventlist\",\"result\": true}");
-		if (logFileType == LOGTYPE_LATESTLOG)
-			client->text("{\"command\":\"result\",\"resultof\":\"latestlist\",\"result\": true}");
+		client->text("{\"command\":\"result\",\"resultof\":\"" + String(listName) + "\",\"page\":" + String(page) + ",\"result\": true}");
+	}
+	else
+	{
+		// no heap for the reply: tell the page so it retries instead of hanging
+		client->text("{\"command\":\"result\",\"resultof\":\"" + String(listName) + "\",\"page\":" + String(page) + ",\"result\": false}");
 	}
 }
 
@@ -261,18 +262,18 @@ void ICACHE_FLASH_ATTR sendFileList(int page, AsyncWebSocketClient *client)
 	}
 }
 
-void ICACHE_FLASH_ATTR sendEventLog(int page, String fileName, AsyncWebSocketClient *client)
+void ICACHE_FLASH_ATTR sendEventLog(int page, size_t pos, String fileName, AsyncWebSocketClient *client)
 {
 	if (fileName.length() == 0)
 		fileName = "/eventlog.json";
-	sendLogFile(page, fileName, LOGTYPE_EVENTLOG, client);
+	sendLogFile(page, pos, fileName, LOGTYPE_EVENTLOG, client);
 }
 
-void ICACHE_FLASH_ATTR sendLatestLog(int page, String fileName, AsyncWebSocketClient *client)
+void ICACHE_FLASH_ATTR sendLatestLog(int page, size_t pos, String fileName, AsyncWebSocketClient *client)
 {
 	if (fileName.length() == 0)
 		fileName = "/latestlog.json";
-	sendLogFile(page, fileName, LOGTYPE_LATESTLOG, client);
+	sendLogFile(page, pos, fileName, LOGTYPE_LATESTLOG, client);
 }
 
 // ---------------------------------------------------------------------------

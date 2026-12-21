@@ -5,7 +5,7 @@ char wsBuffer[MAX_WS_BUFFER];
 struct WsMessage
 {
 	char *serializedMessage;
-	AsyncWebSocketClient *client;
+	uint32_t clientId; // not a pointer: the browser may disconnect while the message waits in the queue
 	WsMessage *nextMessage = NULL;
 };
 
@@ -20,7 +20,7 @@ void addWsMessageToQueue(AsyncWebSocketClient *client, int messageSize)
 	free(client->_tempObject);
 	client->_tempObject = NULL;
 
-	incomingMessage->client = client;
+	incomingMessage->clientId = client->id();
 
 	WsMessage *lastMessage = wsMessageQueue;
 	// process only one message at the time
@@ -42,7 +42,13 @@ void ICACHE_FLASH_ATTR processWsMessage(WsMessage *incomingMessage)
 {
 	// We should always get a JSON object (stringfied) from browser, so parse it
 	DynamicJsonDocument root(2448);
-	AsyncWebSocketClient *client = incomingMessage->client;
+	AsyncWebSocketClient *client = ws.client(incomingMessage->clientId);
+	if (client == NULL) // browser left (page reload, closed tab) before we got to its request
+	{
+		free(incomingMessage->serializedMessage);
+		free(incomingMessage);
+		return;
+	}
 	// cast to const char * to avoid in-place editing of serializedMessage
 	auto error = deserializeJson(root, (const char *)incomingMessage->serializedMessage);
 
@@ -85,7 +91,7 @@ void ICACHE_FLASH_ATTR processWsMessage(WsMessage *incomingMessage)
 	else if (strcmp(command, "userlist") == 0)
 	{
 		int page = root["page"];
-		sendUserList(page, incomingMessage->client);
+		sendUserList(page, client);
 	}
 	else if (strcmp(command, "status") == 0)
 	{
@@ -103,13 +109,13 @@ void ICACHE_FLASH_ATTR processWsMessage(WsMessage *incomingMessage)
 	{
 		int page = root["page"];
 		const char *xfileName = root["filename"];
-		sendEventLog(page, xfileName, client);
+		sendEventLog(page, root["pos"] | 0, xfileName, client);
 	}
 	else if (strcmp(command, "getlatestlog") == 0)
 	{
 		int page = root["page"];
 		const char *xfileName = root["filename"];
-		sendLatestLog(page, xfileName, client);
+		sendLatestLog(page, root["pos"] | 0, xfileName, client);
 	}
 	else if (strcmp(command, "listfiles") == 0)
 	{
@@ -230,8 +236,11 @@ void ICACHE_FLASH_ATTR onWsEvent(AsyncWebSocket *server, AsyncWebSocketClient *c
 		{
 			//the whole message is in a single frame and we got all of it's data
 			client->_tempObject = malloc(info->len);
-			memcpy((uint8_t *)(client->_tempObject), data, len);
-			addWsMessageToQueue(client, info->len + 1);
+			if (client->_tempObject != NULL) // low heap: drop the request, the page retries it
+			{
+				memcpy((uint8_t *)(client->_tempObject), data, len);
+				addWsMessageToQueue(client, info->len + 1);
+			}
 		}
 		else
 		{

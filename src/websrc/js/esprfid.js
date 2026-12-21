@@ -251,7 +251,8 @@ function listhardware() {
 }
 
 function listlog() {
-  sendWebsocket("{\"command\":\"getlatestlog\", \"page\":" + page + ", \"filename\":\"" + theCurrentLogFile +"\"}");
+  logNextPos = 0; logNextPosOfPage = 0;
+  sendWebsocket("{\"command\":\"getlatestlog\", \"page\":" + page + ", \"pos\":0, \"filename\":\"" + theCurrentLogFile +"\"}");
 }
 
 function listntp() {
@@ -811,7 +812,8 @@ function getUsers() {
 }
 
 function getEvents() {
-  sendWebsocketWithRetry("{\"command\":\"geteventlog\", \"page\":" + page + ", \"filename\":\"" + theCurrentLogFile +"\"}");
+  logNextPos = 0; logNextPosOfPage = 0;
+  sendWebsocketWithRetry("{\"command\":\"geteventlog\", \"page\":" + page + ", \"pos\":0, \"filename\":\"" + theCurrentLogFile +"\"}");
 }
 
 function isVisible(e) {
@@ -835,6 +837,29 @@ function listSCAN(obj) {
   }
 }
 
+var logNextPosOfPage = 0; // start offset of the page being requested, reused if it has to be asked again
+var logNextPos = 0; // byte offset of the next log page, handed out by the device
+
+// Replies carry the page they answer. Anything that is not the page we are waiting for is a
+// duplicate (retry, slow reply) and must not be appended or advance the paging a second time.
+function isStalePage(obj) {
+  return obj.page !== undefined && obj.page !== page;
+}
+
+var listRetryTimer = null;
+// the device answers result:false when it is out of memory; ask again shortly instead of hanging
+function retryListPage(resultof) {
+  var modes = { userlist: "userlist", eventlist: "geteventlog", latestlist: "getlatestlog" };
+  if (!modes[resultof]) return false;
+  clearTimeout(listRetryTimer);
+  listRetryTimer = setTimeout(function() {
+    var cmd = { command: modes[resultof], page: page };
+    if (modes[resultof] !== "userlist") { cmd.filename = theCurrentLogFile; cmd.pos = page === 1 ? 0 : logNextPosOfPage; }
+    sendWebsocket(JSON.stringify(cmd));
+  }, 1500);
+  return true;
+}
+
 function getnextpage(mode) {
   if (!backupstarted) {
     document.getElementById("loadpages").innerHTML = "Loading " + page + "/" + haspages;
@@ -849,6 +874,8 @@ function getnextpage(mode) {
     commandtosend.page = page;
     if ((mode === "geteventlog") || (mode === "getlatestlog")) { 
       commandtosend.filename = theCurrentLogFile;
+      commandtosend.pos = logNextPos;
+      logNextPosOfPage = logNextPos;
     }
     sendWebsocketWithRetry(JSON.stringify(commandtosend));
   } else if (page == haspages) {
@@ -888,6 +915,8 @@ function listStats() {
   document.getElementById("chip").innerHTML = ajaxobj.chipid;
   document.getElementById("cpu").innerHTML = ajaxobj.cpu + " Mhz";
   document.getElementById("uptime").innerHTML = ajaxobj.uptime;
+  document.getElementById("resetreason").textContent = ajaxobj.reset || "unknown";
+  document.getElementById("heapfrag").textContent = ajaxobj.heapfrag + "% (largest free block " + ajaxobj.maxblock + " Bytes)";
   document.getElementById("heap").innerHTML = ajaxobj.heap + " Bytes";
   document.getElementById("heap").style.width = (ajaxobj.heap * 100) / 40960 + "%";
   colorStatusbar(document.getElementById("heap"));
@@ -1622,6 +1651,8 @@ function socketMessageListener(evt) {
         getContent("#statuscontent");
         break;
       case "userlist":
+        if (isStalePage(obj)) break;
+        if (obj.next !== undefined) logNextPos = obj.next;
         haspages = obj.haspages;
         if (haspages === 0) {
           if (!backupstarted) {
@@ -1635,6 +1666,8 @@ function socketMessageListener(evt) {
         builddata(obj);
         break;
       case "eventlist":
+        if (isStalePage(obj)) break;
+        if (obj.next !== undefined) logNextPos = obj.next;
         haspages = obj.haspages;
         if (haspages === 0) {
           document.getElementById("loading-img").style.display = "none";
@@ -1644,6 +1677,8 @@ function socketMessageListener(evt) {
         builddata(obj);
         break;
       case "latestlist":
+        if (isStalePage(obj)) break;
+        if (obj.next !== undefined) logNextPos = obj.next;
         haspages = obj.haspages;
         if (haspages === 0) {
           document.getElementById("loading-img").style.display = "none";
@@ -1693,6 +1728,8 @@ function socketMessageListener(evt) {
   }
   if (obj.hasOwnProperty("resultof")) {
     websocketMessagesToRetry.shift();
+    if (isStalePage(obj)) return;
+    if (obj.result === false && retryListPage(obj.resultof)) return;
     switch (obj.resultof) {
       case "latestlog":
         if (obj.result === false) {
