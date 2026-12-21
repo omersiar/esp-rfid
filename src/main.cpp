@@ -176,6 +176,72 @@ void ICACHE_FLASH_ATTR setup()
 	writeEvent("INFO", "sys", "System setup completed, running", "");
 }
 
+// Drives the relays. Called from loop() and straight after an access decision in rfidLoop(), so the
+// strike is energised before the slow part (log write to flash, MQTT, beeper). It used to run only
+// at the end of loop(), after all of that.
+// The pin is switched first and MQTT told afterwards, and time comes from millis() here because the
+// loop's cached currentMillis is older than previousMillis when called twice in one pass.
+void handleRelays()
+{
+	for (int currentRelay = 0; currentRelay < config.numRelays; currentRelay++)
+	{
+		if (config.lockType[currentRelay] == LOCKTYPE_CONTINUOUS) // Continuous relay mode
+		{
+			if (activateRelay[currentRelay])
+			{
+				if (digitalRead(config.relayPin[currentRelay]) == !config.relayType[currentRelay]) // currently OFF, need to switch ON
+				{
+#ifdef DEBUG
+					Serial.print("mili : ");
+					Serial.println(millis());
+					Serial.printf("activating relay %d now\n", currentRelay);
+#endif
+					digitalWrite(config.relayPin[currentRelay], config.relayType[currentRelay]);
+					mqttPublishIo("lock" + String(currentRelay), "UNLOCKED");
+				}
+				else // currently ON, need to switch OFF
+				{
+#ifdef DEBUG
+					Serial.print("mili : ");
+					Serial.println(millis());
+					Serial.printf("deactivating relay %d now\n", currentRelay);
+#endif
+					digitalWrite(config.relayPin[currentRelay], !config.relayType[currentRelay]);
+					mqttPublishIo("lock" + String(currentRelay), "LOCKED");
+				}
+				activateRelay[currentRelay] = false;
+			}
+		}
+		else if (config.lockType[currentRelay] == LOCKTYPE_MOMENTARY) // Momentary relay mode
+		{
+			if (activateRelay[currentRelay])
+			{
+#ifdef DEBUG
+				Serial.print("mili : ");
+				Serial.println(millis());
+				Serial.printf("activating relay %d now\n", currentRelay);
+#endif
+				digitalWrite(config.relayPin[currentRelay], config.relayType[currentRelay]);
+				previousMillis = millis();
+				activateRelay[currentRelay] = false;
+				deactivateRelay[currentRelay] = true;
+				mqttPublishIo("lock" + String(currentRelay), "UNLOCKED");
+			}
+			else if (deactivateRelay[currentRelay] && (millis() - previousMillis >= config.activateTime[currentRelay]))
+			{
+#ifdef DEBUG
+				Serial.println("deactivate relay after this");
+				Serial.print("mili : ");
+				Serial.println(millis());
+#endif
+				digitalWrite(config.relayPin[currentRelay], !config.relayType[currentRelay]);
+				deactivateRelay[currentRelay] = false;
+				mqttPublishIo("lock" + String(currentRelay), "LOCKED");
+			}
+		}
+	}
+}
+
 void ICACHE_RAM_ATTR loop()
 {
 	currentMillis = millis();
@@ -207,67 +273,7 @@ void ICACHE_RAM_ATTR loop()
 		rfidLoop();
 	}
 
-	for (int currentRelay = 0; currentRelay < config.numRelays; currentRelay++)
-	{
-		if (config.lockType[currentRelay] == LOCKTYPE_CONTINUOUS) // Continuous relay mode
-		{
-			if (activateRelay[currentRelay])
-			{
-				if (digitalRead(config.relayPin[currentRelay]) == !config.relayType[currentRelay]) // currently OFF, need to switch ON
-				{
-					mqttPublishIo("lock" + String(currentRelay), "UNLOCKED");
-#ifdef DEBUG
-					Serial.print("mili : ");
-					Serial.println(millis());
-					Serial.printf("activating relay %d now\n", currentRelay);
-#endif
-					digitalWrite(config.relayPin[currentRelay], config.relayType[currentRelay]);
-				}
-				else // currently ON, need to switch OFF
-				{
-					mqttPublishIo("lock" + String(currentRelay), "LOCKED");
-#ifdef DEBUG
-					Serial.print("mili : ");
-					Serial.println(millis());
-					Serial.printf("deactivating relay %d now\n", currentRelay);
-#endif
-					digitalWrite(config.relayPin[currentRelay], !config.relayType[currentRelay]);
-				}
-				activateRelay[currentRelay] = false;
-			}
-		}
-		else if (config.lockType[currentRelay] == LOCKTYPE_MOMENTARY) // Momentary relay mode
-		{
-			if (activateRelay[currentRelay])
-			{
-				mqttPublishIo("lock" + String(currentRelay), "UNLOCKED");
-#ifdef DEBUG
-				Serial.print("mili : ");
-				Serial.println(millis());
-				Serial.printf("activating relay %d now\n", currentRelay);
-#endif
-				digitalWrite(config.relayPin[currentRelay], config.relayType[currentRelay]);
-				previousMillis = millis();
-				activateRelay[currentRelay] = false;
-				deactivateRelay[currentRelay] = true;
-			}
-			else if ((currentMillis - previousMillis >= config.activateTime[currentRelay]) && (deactivateRelay[currentRelay]))
-			{
-				mqttPublishIo("lock" + String(currentRelay), "LOCKED");
-#ifdef DEBUG
-				Serial.println(currentMillis);
-				Serial.println(previousMillis);
-				Serial.println(config.activateTime[currentRelay]);
-				Serial.println(activateRelay[currentRelay]);
-				Serial.println("deactivate relay after this");
-				Serial.print("mili : ");
-				Serial.println(millis());
-#endif
-				digitalWrite(config.relayPin[currentRelay], !config.relayType[currentRelay]);
-				deactivateRelay[currentRelay] = false;
-			}
-		}
-	}
+	handleRelays();
 	if (formatreq)
 	{
 #ifdef DEBUG

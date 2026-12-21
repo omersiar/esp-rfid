@@ -1,3 +1,5 @@
+void handleRelays(); // defined in main.cpp, runs the relays
+
 int accountType;
 int accountTypes[MAX_NUM_RELAYS];
 String currentInput = "";
@@ -577,7 +579,9 @@ void cleanRfidLoop()
 {
 	if (rfidState == waitingRfid)
 	{
-		delay(50);
+		// polled readers (SPI/serial) need this pause; Wiegand is interrupt driven and a
+		// 50 ms sleep only added to the time before the relay could react
+		delay(config.readertype == READER_WIEGAND ? 1 : 50);
 	}
 	// Keep an eye on timeout waitingProcessing for keypress
 	// Clear code and timer when timeout is reached
@@ -603,6 +607,7 @@ void rfidLoop()
 	rfidRead();
 	pinCodeRead();
 	rfidProcess();
+	handleRelays(); // unlock first, then log and notify
 	rfidOutsideMessaging();
 	cleanRfidLoop();
 }
