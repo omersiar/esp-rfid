@@ -463,11 +463,14 @@ void rfidProcess()
 		/*
 		 *  Normal user - relay but no admin access
 		 */
-		unsigned long validSinceL = json["validsince"];
-		unsigned long validUntilL = json["validuntil"];
-		unsigned long nowL = epoch;
+		// dates are signed seconds since 1970: a date before 1970 was stored as an unsigned wrap (-86400 as 4294880896),
+		// which read as a date in the far future and refused the user for good
+		long long validSinceL = (int32_t)(uint32_t)(json["validsince"] | 0UL);
+		long long validUntilL = (int32_t)(uint32_t)(json["validuntil"] | 0UL);
+		long long nowL = (long long)epoch;
 		if (validUntilL < nowL || validSinceL > nowL)
 		{
+			liveLog("Expired check: clock " + String((long)nowL) + ", valid " + String((long)validSinceL) + ".." + String((long)validUntilL));
 			processingState = expired;
 		} else if (!roleOpenNow(accountType, localNow))
 		{
