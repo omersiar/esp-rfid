@@ -1,4 +1,31 @@
 void extern mqttPublishEvent(JsonDocument *root);
+void liveLog(const String &msg);
+
+// Event lines wait in RAM and reach /eventlog.json in one batch once the door has been quiet for a few
+// seconds. A SPIFFS append took 350 to 1100 ms (seen in the Live Log on every login), which delayed card scans.
+#define EVENTQ_LINES 6
+#define EVENTQ_LEN 200
+char eventQueue[EVENTQ_LINES][EVENTQ_LEN];
+int eventQueued = 0;
+
+void flushEventQueue(bool force = false)
+{
+	if (eventQueued == 0)
+		return;
+	if (!force && lastDoorActivity != 0 && millis() - lastDoorActivity < 5000UL)
+		return;
+	unsigned long started = millis();
+	int n = eventQueued;
+	eventQueued = 0; // before the write: liveLog/writeEvent calls from in here must not re-enter
+	File eventlog = SPIFFS.open("/eventlog.json", "a");
+	for (int i = 0; i < n; i++)
+	{
+		eventlog.print(eventQueue[i]);
+		eventlog.print("\n");
+	}
+	eventlog.close();
+	liveLog("Event log write: " + String(n) + " lines, " + String(millis() - started) + " ms");
+}
 
 void ICACHE_FLASH_ATTR writeEvent(String type, String src, String desc, String data)
 {
@@ -8,6 +35,7 @@ void ICACHE_FLASH_ATTR writeEvent(String type, String src, String desc, String d
 	root["desc"] = desc;
 	root["data"] = data;
 	root["time"] = epoch;
+	liveLog(type + " " + src + ": " + desc + (data.length() ? " | " + data : ""));
 	if (config.mqttEvents && config.mqttEnabled) // log to MQTT
 	{
 		root["cmd"] = "event";
@@ -16,10 +44,18 @@ void ICACHE_FLASH_ATTR writeEvent(String type, String src, String desc, String d
 	}
 	else // log to file
 	{
-		File eventlog = SPIFFS.open("/eventlog.json", "a");
-		serializeJson(root, eventlog);
-		eventlog.print("\n");
-		eventlog.close();
+		if (eventQueued >= EVENTQ_LINES)
+			flushEventQueue(true);
+		size_t len = serializeJson(root, eventQueue[eventQueued], EVENTQ_LEN);
+		if (len > 0 && len < EVENTQ_LEN - 1)
+			eventQueued++;
+		else // too long for a slot: write it now
+		{
+			File eventlog = SPIFFS.open("/eventlog.json", "a");
+			serializeJson(root, eventlog);
+			eventlog.print("\n");
+			eventlog.close();
+		}
 	}
 #ifdef DEBUG
 	Serial.println("[ " + type + " ] " + src + " | " + desc + " | " + data);
@@ -40,82 +76,168 @@ void ICACHE_FLASH_ATTR writeLatest(String uid, String username, int acctype, int
 	latestlog.close();
 }
 
-size_t lastPos; // position counter for fast seek
-#define LOGTYPE_LATESTLOG 0
-#define LOGTYPE_EVENTLOG 1
 #define ITEMS_PER_PAGE 10
 #define FILES_PER_PAGE 10.0
 #define MIN_SPIFF_BYTES 4096
+#define LOG_PAGE_BYTE_BUDGET 1500 // stop a page early if its lines are long, keeps the reply small
+#define LOG_MAX_LINE 400		  // longer lines are cut, a runaway line must not eat the heap
 
-void ICACHE_FLASH_ATTR sendLogFile(int page, String fileName, int logFileType, AsyncWebSocketClient *client)
+// A damaged log line (flash corruption, power loss mid-write) can hold control characters or broken
+// UTF-8. Sent as is, the browser cannot parse the reply or drops the socket, so the page never loads.
+// Control characters become spaces, bytes that are not part of valid UTF-8 become '?'.
+void ICACHE_FLASH_ATTR cleanLogLine(char *s, size_t n)
 {
+	for (size_t i = 0; i < n;)
+	{
+		uint8_t c = s[i];
+		if (c < 0x20 || c == 0x7f)
+			s[i++] = ' ';
+		else if (c < 0x80)
+			i++;
+		else
+		{
+			size_t need = c >= 0xC2 && c < 0xE0 ? 1 : c >= 0xE0 && c < 0xF0 ? 2 : c >= 0xF0 && c < 0xF5 ? 3 : 0;
+			bool ok = need > 0;
+			for (size_t k = 1; ok && k <= need; k++)
+				ok = i + k < n && ((uint8_t)s[i + k] & 0xC0) == 0x80;
+			if (ok)
+				i += need + 1;
+			else
+				s[i++] = '?';
+		}
+	}
+}
 
-	// if we are reading the first page then we reset
-	// the position counter
+// Requests the browser gave up on. A stuck device gets a pile of retries; when it recovers these are dropped
+// instead of being answered one by one.
+#define LOG_CANCEL_SLOTS 8
+unsigned long logCancelled[LOG_CANCEL_SLOTS];
+int logCancelNext = 0;
 
-	if (page == 1)
-		lastPos = 0;
-	float pages;
-	DynamicJsonDocument root(2048);
-	if (logFileType == LOGTYPE_EVENTLOG)
-		root["command"] = "eventlist";
-	if (logFileType == LOGTYPE_LATESTLOG)
-		root["command"] = "latestlist";
-	root["page"] = page;
-	JsonArray items = root.createNestedArray("list");
+void logCancelRequest(unsigned long id)
+{
+	if (id != 0)
+		logCancelled[logCancelNext++ % LOG_CANCEL_SLOTS] = id;
+}
+
+bool logRequestCancelled(unsigned long id)
+{
+	if (id == 0)
+		return false;
+	for (int i = 0; i < LOG_CANCEL_SLOTS; i++)
+		if (logCancelled[i] == id)
+			return true;
+	return false;
+}
+
+bool isLogFileName(const String &name)
+{
+	return name.indexOf('/', 1) < 0 &&
+		   (name == "/latestlog.json" || name.startsWith("/latestlog.json.") ||
+			name == "/eventlog.json" || name.startsWith("/eventlog.json."));
+}
+
+// Newest records first. The browser asks for one page at a time: "end" is the byte offset the
+// previous page started at (absent for the first page) and the reply's "start" is the "end" for
+// the next one. Nothing is kept on the device, so retries, reloads and a second tab cannot get
+// out of step, and a page reads at most LOG_PAGE_BYTE_BUDGET bytes however big the file is.
+// Appended records do not move older offsets; log retention pruning does, which can repeat or
+// skip a record in a browser that is paging at that moment.
+void ICACHE_FLASH_ATTR sendLogPage(JsonDocument &request, AsyncWebSocketClient *client)
+{
+	String fileName = request["filename"] | "";
+	unsigned long requestId = request["requestid"] | 0;
+	String failure = String("{\"command\":\"logpage\",\"requestid\":") + requestId + ",\"result\":false}";
 
 	File logFile;
+	if (isLogFileName(fileName))
+		logFile = SPIFFS.open(fileName, "r");
+	size_t end = logFile ? logFile.size() : 0;
+	if (request.containsKey("end") && request["end"].as<size_t>() < end)
+		end = request["end"].as<size_t>();
+	size_t from = end > LOG_PAGE_BYTE_BUDGET ? end - LOG_PAGE_BYTE_BUDGET : 0;
+	size_t length = end - from;
 
-	if (!SPIFFS.exists(fileName))
+	char *block = (char *)malloc(length + 1);
+	if (!block || (length && (!logFile.seek(from) || logFile.readBytes(block, length) != length)))
 	{
-		logFile = SPIFFS.open(fileName, "w");
-		logFile.close();
+		free(block);
+		if (logFile)
+			logFile.close(); // an open handle left behind would make the next opens fail
+		client->text(failure); // bad name, file error or no heap: the page asks again or gives up
+		return;
 	}
-
-	logFile = SPIFFS.open(fileName, "r");
-
-	// move the file pointer to the last known position
-
-	logFile.seek(lastPos);
-	int numLines = 0;
-
-	// read in 10 lines or until EOF whatever happens first
-
-	while (logFile.available() && (numLines < ITEMS_PER_PAGE))
-	{
-		String item = String();
-		item = logFile.readStringUntil('\n');
-		items.add(item);
-		numLines++;
-	}
-
-	// remember the last position
-
-	lastPos = logFile.position();
-
-	// calculate the number of remaining pages
-
-	if (logFile.available()) // tell bootstrap footable on the client side that there are more pages to come
-	{
-		float bytesPerPageRoughly = (lastPos / page);
-		float totalPagesRoughly = logFile.size() / bytesPerPageRoughly;
-		pages = totalPagesRoughly <= page ? page + 1 : totalPagesRoughly;
-	}
-	else
-		pages = page; // this was the last page
-
 	logFile.close();
-	root["haspages"] = ceil(pages);
+
+	// A window cut in the middle of a line starts with the tail of a line that belongs to the next
+	// older page, skip it.
+	size_t skip = 0;
+	if (from > 0)
+	{
+		while (skip < length && block[skip] != '\n')
+			skip++;
+		if (skip < length)
+			skip++; // else no newline at all: one runaway line, skip = length leaves nothing to parse
+	}
+
+	size_t lineStart[ITEMS_PER_PAGE], lineEnd[ITEMS_PER_PAGE]; // ring of the last ITEMS_PER_PAGE lines
+	int count = 0;
+	for (size_t pos = skip; pos < length;)
+	{
+		size_t e = pos;
+		while (e < length && block[e] != '\n')
+			e++;
+		if (e > pos)
+		{
+			lineStart[count % ITEMS_PER_PAGE] = pos;
+			lineEnd[count % ITEMS_PER_PAGE] = e;
+			count++;
+		}
+		pos = e + 1;
+	}
+	int first = count > ITEMS_PER_PAGE ? count - ITEMS_PER_PAGE : 0;
+	size_t start = from + (count ? lineStart[first % ITEMS_PER_PAGE] : skip);
+	if (start >= end && end > 0)
+		start = from; // must move back or the browser would ask for the same page forever
+
+	DynamicJsonDocument root(2560);
+	root["command"] = "logpage";
+	root["requestid"] = requestId;
+	JsonArray items = root.createNestedArray("list");
+	for (int n = count - 1; n >= first; n--) // newest first
+	{
+		size_t ls = lineStart[n % ITEMS_PER_PAGE];
+		size_t le = lineEnd[n % ITEMS_PER_PAGE];
+		if (block[le - 1] == '\r')
+			le--;
+		if (le - ls > LOG_MAX_LINE)
+			le = ls + LOG_MAX_LINE;
+		cleanLogLine(block + ls, le - ls);
+		block[le] = 0;
+		items.add((const char *)(block + ls));
+	}
+	root["start"] = start; // block stays allocated until the reply is serialised: the lines in the document point into it
+	root["more"] = start > 0;
+	root["result"] = true;
+
+	if (root.overflowed())
+	{
+		free(block);
+		client->text(failure);
+		return;
+	}
 	size_t len = measureJson(root);
 	AsyncWebSocketMessageBuffer *buffer = ws.makeBuffer(len);
 	if (buffer)
 	{
 		serializeJson(root, (char *)buffer->get(), len + 1);
+		free(block);
 		client->text(buffer);
-		if (logFileType == LOGTYPE_EVENTLOG)
-			client->text("{\"command\":\"result\",\"resultof\":\"eventlist\",\"result\": true}");
-		if (logFileType == LOGTYPE_LATESTLOG)
-			client->text("{\"command\":\"result\",\"resultof\":\"latestlist\",\"result\": true}");
+	}
+	else
+	{
+		free(block);
+		client->text(failure);
 	}
 }
 
@@ -261,16 +383,175 @@ void ICACHE_FLASH_ATTR sendFileList(int page, AsyncWebSocketClient *client)
 	}
 }
 
-void ICACHE_FLASH_ATTR sendEventLog(int page, String fileName, AsyncWebSocketClient *client)
+// ---------------------------------------------------------------------------
+// Log retention
+// Log files are JSON lines in chronological order (append only), so pruning
+// always means dropping a prefix of the file.
+// ---------------------------------------------------------------------------
+#define LOG_VALID_EPOCH 1577836800UL // 2020-01-01, any lower value means the clock was not synced when the line was written
+#define LOG_MAX_FILES 8				 // latestlog/eventlog plus rolled over or split copies handled per run
+#define LOG_COPY_BUFFER 256
+
+unsigned long nextLogAgeCheck = 0;	// uptime seconds
+unsigned long nextLogSizeCheck = 0; // uptime seconds
+
+// Epoch of a single log line: "timestamp" in latestlog, "time" in eventlog. 0 when unknown.
+unsigned long ICACHE_FLASH_ATTR logLineEpoch(const String &line)
 {
-	if (fileName.length() == 0)
-		fileName = "/eventlog.json";
-	sendLogFile(page, fileName, LOGTYPE_EVENTLOG, client);
+	DynamicJsonDocument doc(512);
+	if (deserializeJson(doc, line))
+		return 0;
+	if (doc.containsKey("timestamp"))
+		return doc["timestamp"].as<unsigned long>();
+	return doc["time"].as<unsigned long>();
 }
 
-void ICACHE_FLASH_ATTR sendLatestLog(int page, String fileName, AsyncWebSocketClient *client)
+// Drops entries older than cutoff (0 = ignore age), then the oldest entries until at most
+// maxBytes remain (0 = ignore size). Returns the number of bytes removed.
+// Lines without a valid timestamp (written before NTP sync) are dropped only when a line
+// with a valid, expired timestamp comes after them, so they never outlive newer data.
+size_t ICACHE_FLASH_ATTR pruneLogFile(const String &name, unsigned long cutoff, size_t maxBytes)
 {
-	if (fileName.length() == 0)
-		fileName = "/latestlog.json";
-	sendLogFile(page, fileName, LOGTYPE_LATESTLOG, client);
+	File f = SPIFFS.open(name, "r");
+	if (!f)
+		return 0;
+	size_t size = f.size();
+	size_t keepFrom = 0;
+
+	// Size cap first, it is one seek. The age scan below then only reads what is left (at most
+	// maxBytes) instead of every line of a log that may have grown for months without a clock.
+	if (maxBytes > 0 && size > maxBytes)
+	{
+		f.seek(size - maxBytes);
+		f.readStringUntil('\n'); // realign to the start of the next full line
+		keepFrom = f.position();
+	}
+
+	if (cutoff > 0 && keepFrom < size)
+	{
+		size_t base = keepFrom;
+		f.seek(base);
+		bool foundNewer = false;
+		while (f.available())
+		{
+			String line = f.readStringUntil('\n');
+			unsigned long t = logLineEpoch(line);
+			if (t >= LOG_VALID_EPOCH)
+			{
+				if (t >= cutoff)
+				{
+					foundNewer = true;
+					break; // chronological order, everything after this is newer
+				}
+				keepFrom = f.position();
+			}
+			ESP.wdtFeed();
+		}
+		// Spoofed or wrong NTP time (plain UDP) could make every entry look expired.
+		// Age pruning must never empty a file: no entry newer than the cutoff means
+		// the clock is suspect, so keep everything and let the size cap do the work.
+		if (!foundNewer)
+			keepFrom = base;
+	}
+
+	if (keepFrom == 0)
+	{
+		f.close();
+		return 0;
+	}
+
+	if (keepFrom >= size) // nothing left to keep
+	{
+		f.close();
+		SPIFFS.remove(name);
+		return size;
+	}
+
+	FSInfo fs_info;
+	SPIFFS.info(fs_info);
+	if ((fs_info.totalBytes - fs_info.usedBytes) < (size - keepFrom) + MIN_SPIFF_BYTES)
+	{
+		f.close();
+		return 0; // not enough room to rewrite the file, try again next run
+	}
+
+	String tmpName = name + ".tmp";
+	File out = SPIFFS.open(tmpName, "w");
+	if (!out)
+	{
+		f.close();
+		return 0;
+	}
+	f.seek(keepFrom);
+	uint8_t buf[LOG_COPY_BUFFER];
+	while (f.available())
+	{
+		size_t n = f.read(buf, sizeof(buf));
+		out.write(buf, n);
+		ESP.wdtFeed();
+	}
+	out.close();
+	f.close();
+	// SPIFFS cannot rename over an existing file
+	SPIFFS.remove(name);
+	SPIFFS.rename(tmpName, name);
+	return keepFrom;
+}
+
+// Called from loop(). Does nothing until the clock is synced. The size cap is checked hourly,
+// the age rule daily (and once after every boot, e.g. after the weekly auto restart).
+void ICACHE_FLASH_ATTR logRetentionTick()
+{
+	if (epoch < (time_t)LOG_VALID_EPOCH)
+		return;
+	// Never while the door was used in the last minute or the portal is being used: pruning rewrites
+	// files and holds the loop for seconds. It still runs soon after, the checks repeat every pass.
+	if ((lastDoorActivity != 0 && millis() - lastDoorActivity < 60000UL) || (lastPortalActivity != 0 && millis() - lastPortalActivity < 10000UL))
+		return;
+	// not in the first minute with a valid clock: the page that just set it is still loading, and the
+	// first pass can have a lot to prune
+	static unsigned long retentionStart = 0;
+	if (retentionStart == 0)
+		retentionStart = uptimeSeconds + 60;
+	if (uptimeSeconds < retentionStart)
+		return;
+	bool ageDue = config.logRetentionDays > 0 && uptimeSeconds >= nextLogAgeCheck;
+	bool sizeDue = config.logMaxKB > 0 && uptimeSeconds >= nextLogSizeCheck;
+	if (!ageDue && !sizeDue)
+		return;
+
+	String names[LOG_MAX_FILES];
+	int count = 0;
+	Dir dir = SPIFFS.openDir("/");
+	while (dir.next() && count < LOG_MAX_FILES)
+	{
+		String n = dir.fileName();
+		if ((n.indexOf("latestlog") >= 0 || n.indexOf("eventlog") >= 0) && !n.endsWith(".tmp"))
+			names[count++] = n;
+	}
+
+	unsigned long cutoff = ageDue ? (unsigned long)epoch - (unsigned long)config.logRetentionDays * 86400UL : 0;
+	size_t maxBytes = sizeDue ? (size_t)config.logMaxKB * 1024 : 0;
+	// one file per call: pruning rewrites a file, and doing them all in one go froze the web server
+	static int fileIndex = 0;
+	static size_t removed = 0;
+	if (fileIndex < count)
+	{
+		unsigned long started = millis();
+		size_t freed = pruneLogFile(names[fileIndex], cutoff, maxBytes);
+		removed += freed;
+		liveLog("Retention " + names[fileIndex] + ": " + String(freed) + " bytes removed, " + String(millis() - started) + " ms");
+		fileIndex++;
+		if (fileIndex < count)
+			return;
+	}
+	fileIndex = 0;
+
+	if (ageDue)
+		nextLogAgeCheck = uptimeSeconds + 86400UL;
+	if (sizeDue)
+		nextLogSizeCheck = uptimeSeconds + 3600UL;
+	if (removed > 0)
+		writeEvent("INFO", "sys", "Log retention", String(removed) + " bytes removed");
+	removed = 0;
 }

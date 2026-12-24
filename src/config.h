@@ -1,11 +1,14 @@
 struct Config {
     int relayPin[MAX_NUM_RELAYS];
     uint8_t accessdeniedpin = 255;
+    uint8_t accessgrantedpin = 255;
     bool accessPointMode = false;
     IPAddress accessPointIp;
     IPAddress accessPointSubnetIp;
     unsigned long activateTime[MAX_NUM_RELAYS];
     unsigned long autoRestartIntervalSeconds = 0;
+    unsigned int logRetentionDays = 30; // 0 = keep logs forever
+    unsigned int logMaxKB = 64;         // size cap per log file in KB, 0 = no cap
     unsigned long beeperInterval = 0;
     unsigned long beeperOffTime = 0;
     uint8_t beeperpin = 255;
@@ -36,8 +39,11 @@ struct Config {
     bool networkHidden = false;
     char *ntpServer = NULL;
 	int ntpInterval = 0;
+	bool ntpRequireConfirm = false; // timed roles stay closed on a restored clock until NTP or the browser confirms it
     int numRelays = 1;
     char *openingHours[7];
+    uint32_t courierHours[7];  // bit h set = hour h open, one entry per weekday starting Monday
+    uint32_t residentHours[7];
     uint8_t openlockpin = 255;
     bool pinCodeRequested = false;
     bool pinCodeOnly = false;

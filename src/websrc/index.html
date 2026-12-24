@@ -78,6 +78,9 @@
                     </ul>
                 </li>
                 <li>
+                    <a href="#" id="livelog"><i class="glyphicon glyphicon-console"></i>Live Log</a>
+                </li>
+                <li>
                     <li>
                         <a href="#" id="backup"><i class="glyphicon glyphicon-floppy-disk"></i>Backup & Restore</a>
                     </li>
@@ -96,10 +99,14 @@
                     <a href="https://salt.bountysource.com/checkout/amount?team=esp-rfid" class="download" aria-hidden="true" data-toggle="popover" data-trigger="hover" data-placement="top" data-content="Nothing says better thank you than a donation."><i class="glyphicon glyphicon-euro"></i>Donate</a>
                 </li>
                 <li>
-                    <a href="#" class="article" onclick="logout();">Logout</a>
+                    <a href="#" class="article" onclick="rebootDevice();"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-2px;margin-right:6px"><path d="M12 3v9"/><path d="M6.4 6.6a8 8 0 1 0 11.2 0"/></svg>Reboot</a>
+                </li>
+                <li>
+                    <a href="#" class="article" onclick="logout();"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-2px;margin-right:6px"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>Logout</a>
                 </li>
                 <li>
                     <h6 id="mainver" class="text-center"></h6>
+                    <h6 id="maintime" class="text-center" style="color: #fff; font-size: 12px;"></h6>
                 </li>
             </ul>
         </nav>

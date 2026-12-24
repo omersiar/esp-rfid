@@ -1,6 +1,9 @@
 void ICACHE_FLASH_ATTR sendUserList(int page, AsyncWebSocketClient *client)
 {
-	DynamicJsonDocument root(2048);
+	// 10 users x (uid, username, pincode, validsince, validuntil, MAX_NUM_RELAYS acctype keys).
+	// 2048 was too small once the acctype key names were copied, so pages came back incomplete.
+	static const char *const acctypeKeys[MAX_NUM_RELAYS] = {"acctype", "acctype2", "acctype3", "acctype4"};
+	DynamicJsonDocument root(3072);
 	root["command"] = "userlist";
 	root["page"] = page;
 	JsonArray users = root.createNestedArray("list");
@@ -8,6 +11,7 @@ void ICACHE_FLASH_ATTR sendUserList(int page, AsyncWebSocketClient *client)
 	int first = (page - 1) * 10;
 	int last = page * 10;
 	int i = 0;
+	uint32_t clientId = client ? client->id() : 0;
 	while (dir.next())
 	{
 		if (i >= first && i < last)
@@ -18,8 +22,17 @@ void ICACHE_FLASH_ATTR sendUserList(int page, AsyncWebSocketClient *client)
 			item["uid"] = uid;
 			File f = SPIFFS.open(dir.fileName(), "r");
 			size_t size = f.size();
-			std::unique_ptr<char[]> buf(new char[size]);
+			// a user file is a couple of hundred bytes: an empty or huge one is damaged, reading it
+			// can stall the loop long enough for the hardware watchdog to reset the device
+			std::unique_ptr<char[]> buf(size > 0 && size <= 1024 ? new (std::nothrow) char[size] : nullptr);
+			if (!buf) // damaged file or low heap: skip this user instead of crashing, the list shows the uid only
+			{
+				f.close();
+				i++;
+				continue;
+			}
 			f.readBytes(buf.get(), size);
+			f.close();
 			DynamicJsonDocument json(512);
 			auto error = deserializeJson(json, buf.get(), size);
 			if (!error)
@@ -32,11 +45,7 @@ void ICACHE_FLASH_ATTR sendUserList(int page, AsyncWebSocketClient *client)
 				}
 				for (int x = 1; x <= MAX_NUM_RELAYS; x++)
 				{
-					String theKey = String();
-					if (x == 1)
-						theKey = "acctype";
-					else
-						theKey = "acctype" + String(x);
+					const char *theKey = acctypeKeys[x - 1];
 					int AccType = json[theKey];
 					item[theKey] = AccType;
 				}
@@ -49,26 +58,39 @@ void ICACHE_FLASH_ATTR sendUserList(int page, AsyncWebSocketClient *client)
 			}
 		}
 		i++;
+		ESP.wdtFeed();
 		yield();
 	}
 	float pages = i / 10.0;
 	root["haspages"] = ceil(pages);
+	if (client)
+	{
+		// the loop above yields: a reloaded page closes its websocket and frees the old client
+		client = ws.client(clientId);
+		if (!client)
+			return;
+	}
 	size_t len = measureJson(root);
 	AsyncWebSocketMessageBuffer *buffer = ws.makeBuffer(len);
 	if (buffer)
 	{
 		serializeJson(root, (char *)buffer->get(), len + 1);
+		// Hand the buffer over at once and never delete it here: the library frees every made buffer
+		// that no message holds yet on any websocket ACK, so the old 50 ms timer sent freed memory,
+		// which corrupted the heap (silent websocket, then Hardware WDT reset).
 		if (client)
 		{
-			wsMessageTicker.once_ms_scheduled(50, [client, buffer]() {
-				client->text(buffer);
-				client->text("{\"command\":\"result\",\"resultof\":\"userlist\",\"result\": true}");
-			});
+			client->text(buffer);
+			client->text("{\"command\":\"result\",\"resultof\":\"userlist\",\"page\":" + String(page) + ",\"result\": true}");
 		}
 		else
-		{
 			ws.textAll("{\"command\":\"result\",\"resultof\":\"userlist\",\"result\": false}");
-		}
+	}
+	else
+	{
+		// no heap for the reply: tell the page so it can retry instead of hanging forever
+		if (client)
+			client->text("{\"command\":\"result\",\"resultof\":\"userlist\",\"result\": false}");
 	}
 }
 
@@ -85,6 +107,9 @@ void ICACHE_FLASH_ATTR sendStatus(AsyncWebSocketClient *client)
 	DynamicJsonDocument root(512);
 	root["command"] = "status";
 	root["heap"] = ESP.getFreeHeap();
+	root["heapfrag"] = ESP.getHeapFragmentation(); // percent, high means large allocations can fail even with free heap
+	root["maxblock"] = ESP.getMaxFreeBlockSize();	// largest single allocation that would succeed right now
+	root["reset"] = ESP.getResetReason();			// why the last boot happened: Exception, Soft WDT, Hardware WDT, ...
 	root["chipid"] = String(ESP.getChipId(), HEX);
 	root["cpu"] = ESP.getCpuFreqMHz();
 	root["sketchsize"] = ESP.getSketchSize();
@@ -194,6 +219,16 @@ void ICACHE_FLASH_ATTR sendTime(AsyncWebSocketClient *client)
 	DynamicJsonDocument root(512);
 	root["command"] = "gettime";
 	root["epoch"] = epoch;
+	root["synced"] = clockSynced;
+	root["restored"] = clockFromFlash && config.ntpRequireConfirm;
+	struct tm localNow;
+	time_t nowT = epoch;
+	localtime_r(&nowT, &localNow);
+	char buf[32];
+	strftime(buf, sizeof(buf), "%a %Y-%m-%d %H:%M:%S", &localNow);
+	root["local"] = buf;
+	strftime(buf, sizeof(buf), "%Z", &localNow);
+	root["tz"] = buf;
 	size_t len = measureJson(root);
 	AsyncWebSocketMessageBuffer *buffer = ws.makeBuffer(len);
 	if (buffer)

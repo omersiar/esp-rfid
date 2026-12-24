@@ -17,6 +17,151 @@ void ICACHE_FLASH_ATTR parseBytes(const char *str, char sep, byte *bytes, int ma
 	}
 }
 
+// How often lwIP asks the NTP server again. The core's own default is 1 hour; this keeps that as
+// the ceiling and honours a shorter Time page interval, so the clock never goes longer than an hour
+// without a correction.
+uint32_t sntp_update_delay_MS_rfc_not_less_than_15000()
+{
+	uint32_t minutes = config.ntpInterval > 0 && config.ntpInterval < 60 ? config.ntpInterval : 60;
+	return minutes * 60000UL;
+}
+
+// Set by settimeofday() from SNTP or the browser. Registered after restoreClock(), so the restored
+// copy does not count (sntp_get_current_timestamp() could not tell: settimeofday() sets it too).
+
+// The ESP8266 has no battery clock, so the time is gone after every reboot until NTP answers (or
+// someone sets it in the browser). Until then it reads 1970, which makes every user look expired and
+// stops log retention. A copy of the clock is kept in the filesystem: written hourly and right
+// before a planned restart, read back at boot. After a restart the time is off by the downtime
+// (seconds for a planned restart, the length of the outage after a power cut, plus up to an hour)
+// until NTP corrects it.
+#define CLOCK_FILE "/clock"
+#define CLOCK_SAVE_SECONDS 3600UL
+
+// The time is also kept in the chip's RTC memory, which survives a restart (not a power cut) and needs no
+// flash write: writing /clock was seen to fail on the device. Flash covers the power cut.
+#define CLOCK_RTC_BLOCK 100
+#define CLOCK_RTC_MAGIC 0x434C4B31UL
+
+void saveClockRtc()
+{
+	if (epoch < (time_t)LOG_VALID_EPOCH)
+		return;
+	uint32_t data[3] = {CLOCK_RTC_MAGIC, (uint32_t)epoch, (uint32_t)epoch ^ CLOCK_RTC_MAGIC};
+	ESP.rtcUserMemoryWrite(CLOCK_RTC_BLOCK, data, sizeof(data));
+}
+
+uint32_t readClockRtc()
+{
+	uint32_t data[3] = {0, 0, 0};
+	ESP.rtcUserMemoryRead(CLOCK_RTC_BLOCK, data, sizeof(data));
+	if (data[0] != CLOCK_RTC_MAGIC || (data[1] ^ CLOCK_RTC_MAGIC) != data[2])
+		return 0;
+	return data[1];
+}
+
+bool timeConfirmed = false; // set when SNTP or a manual set changes the system time after boot
+
+bool ICACHE_FLASH_ATTR saveClock()
+{
+	if (epoch < (time_t)LOG_VALID_EPOCH)
+		return false;
+	saveClockRtc();
+	File f = SPIFFS.open(CLOCK_FILE, "w");
+	if (!f)
+	{
+		SPIFFS.remove(CLOCK_FILE); // a damaged entry can refuse "w": clear it and try once more
+		f = SPIFFS.open(CLOCK_FILE, "w");
+	}
+	if (!f)
+		return false;
+	f.print((unsigned long)epoch);
+	f.close();
+	return true;
+}
+
+void ICACHE_FLASH_ATTR restoreClock()
+{
+	time_t now;
+	time(&now);
+	if (now >= (time_t)LOG_VALID_EPOCH)
+		return; // the system clock already has a real time
+	unsigned long saved = 0;
+	File f = SPIFFS.open(CLOCK_FILE, "r");
+	if (f)
+	{
+		saved = f.parseInt();
+		f.close();
+	}
+	unsigned long rtc = readClockRtc();
+	liveLog("Clock restore: flash " + String(saved) + ", RTC memory " + String(rtc));
+	if (rtc > saved)
+		saved = rtc; // the newer one
+	if (saved < LOG_VALID_EPOCH)
+		return;
+	liveLog("Clock restored: " + String(saved));
+	struct timeval tv = {(time_t)saved, 0};
+	settimeofday(&tv, nullptr);
+	epoch = saved;
+	lastNTPepoch = saved;
+	lastNTPSync = millis();
+	clockSynced = true; // a restored time shows as the time
+	clockFromFlash = true; // whether it also gates the timed roles is the "require NTP confirmation" setting
+}
+
+void clockSaveTick()
+{
+	static unsigned long lastRtcSecond = 0;
+	if (uptimeSeconds != lastRtcSecond) // once a second, a few microseconds
+	{
+		lastRtcSecond = uptimeSeconds;
+		saveClockRtc();
+	}
+	if (uptimeSeconds >= nextClockSave)
+	{
+		saveClock();
+		nextClockSave = uptimeSeconds + CLOCK_SAVE_SECONDS;
+	}
+}
+
+// "gateway" means the router's address, which is only known once WiFi is up. Until then the public pool
+// serves, and ntpServerTick() switches over as soon as the gateway address is available.
+char ntpHostBuf[40] = "pool.ntp.org"; // SNTP keeps the pointer it is given, so this must stay valid
+bool ntpUsesGateway = false;
+IPAddress ntpGatewayApplied;
+
+void applyNtpServer()
+{
+	ntpUsesGateway = strcmp(config.ntpServer, "gateway") == 0;
+	if (ntpUsesGateway)
+	{
+		if (WiFi.isConnected() && WiFi.gatewayIP() != IPAddress(0, 0, 0, 0))
+		{
+			strlcpy(ntpHostBuf, WiFi.gatewayIP().toString().c_str(), sizeof(ntpHostBuf));
+			ntpGatewayApplied = WiFi.gatewayIP();
+		}
+		else
+		{
+			strlcpy(ntpHostBuf, "pool.ntp.org", sizeof(ntpHostBuf));
+			ntpGatewayApplied = IPAddress(0, 0, 0, 0);
+		}
+	}
+	else
+		strlcpy(ntpHostBuf, config.ntpServer, sizeof(ntpHostBuf));
+	configTime(0, 0, ntpHostBuf);
+	setenv("TZ", config.tzInfo, 1); // configTime resets the time zone
+	tzset();
+}
+
+void ntpServerTick()
+{
+	if (ntpUsesGateway && WiFi.isConnected() && WiFi.gatewayIP() != ntpGatewayApplied && WiFi.gatewayIP() != IPAddress(0, 0, 0, 0))
+	{
+		applyNtpServer();
+		liveLog("NTP server: gateway " + WiFi.gatewayIP().toString());
+	}
+}
+
 void trySyncNTPtime(unsigned long retrySeconds)
 {
 	// If time since last sync is less then retrySeconds then update using last clock
@@ -38,8 +183,12 @@ void trySyncNTPtime(unsigned long retrySeconds)
 #endif
 
 		epoch = previousEpoch; // fallback to previous value, so that you can use the manually set time
+		lastNTPepoch = previousEpoch; // and count on from it: otherwise the clock jumps back to the old base every 10 seconds
 		return;
 	}
 	
 	lastNTPepoch = epoch;
+	clockSynced = true;
+	if (timeConfirmed)
+		clockFromFlash = false;
 }

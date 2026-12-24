@@ -1,11 +1,12 @@
 #define MAX_WS_BUFFER 2048
+#define LOW_HEAP_BLOCK 8000 // below this largest free block, portal list requests are turned away
 
 char wsBuffer[MAX_WS_BUFFER];
 
 struct WsMessage
 {
 	char *serializedMessage;
-	AsyncWebSocketClient *client;
+	uint32_t clientId; // not a pointer: the browser may disconnect while the message waits in the queue
 	WsMessage *nextMessage = NULL;
 };
 
@@ -20,7 +21,7 @@ void addWsMessageToQueue(AsyncWebSocketClient *client, int messageSize)
 	free(client->_tempObject);
 	client->_tempObject = NULL;
 
-	incomingMessage->client = client;
+	incomingMessage->clientId = client->id();
 
 	WsMessage *lastMessage = wsMessageQueue;
 	// process only one message at the time
@@ -41,8 +42,14 @@ void addWsMessageToQueue(AsyncWebSocketClient *client, int messageSize)
 void ICACHE_FLASH_ATTR processWsMessage(WsMessage *incomingMessage)
 {
 	// We should always get a JSON object (stringfied) from browser, so parse it
-	DynamicJsonDocument root(2448);
-	AsyncWebSocketClient *client = incomingMessage->client;
+	DynamicJsonDocument root(3072); // a full config message must fit, with the hours of three roles
+	AsyncWebSocketClient *client = ws.client(incomingMessage->clientId);
+	if (client == NULL) // browser left (page reload, closed tab) before we got to its request
+	{
+		free(incomingMessage->serializedMessage);
+		free(incomingMessage);
+		return;
+	}
 	// cast to const char * to avoid in-place editing of serializedMessage
 	auto error = deserializeJson(root, (const char *)incomingMessage->serializedMessage);
 
@@ -57,6 +64,7 @@ void ICACHE_FLASH_ATTR processWsMessage(WsMessage *incomingMessage)
 	}
 	// Web Browser sends some commands, check which command is given
 	const char *command = root["command"];
+	strlcpy(wsLastCommand, command ? command : "?", sizeof(wsLastCommand));
 	// Check whatever the command is and act accordingly
 	if (strcmp(command, "remove") == 0)
 	{
@@ -68,24 +76,33 @@ void ICACHE_FLASH_ATTR processWsMessage(WsMessage *incomingMessage)
 	}
 	else if (strcmp(command, "configfile") == 0)
 	{
+		// "live": the portal says only settings that apply without a restart were changed
+		bool live = root["live"] | false;
+		root.remove("live"); // not part of the stored config
 		File f = SPIFFS.open("/config.json", "w");
 		if (f)
 		{
-			size_t len = 0;
-			while (incomingMessage->serializedMessage[len] != '\0' && len < MAX_WS_BUFFER)
-			{
-				len++;
-			}
-			f.write(incomingMessage->serializedMessage, len);
+			size_t len = serializeJson(root, f);
 			f.close();
-			shouldReboot = true;
-			writeEvent("INFO", "sys", "Config stored in the SPIFFS", String(len) + " bytes");
+			if (live)
+			{
+				applyLiveConfig(root["general"], root["ntp"]);
+				client->text("{\"command\":\"result\",\"resultof\":\"configlive\",\"result\":true}");
+			}
+			else
+			{
+				shouldReboot = true;
+			}
+			writeEvent("INFO", "sys", live ? "Config stored and applied, no restart" : "Config stored in the SPIFFS", String(len) + " bytes");
 		}
 	}
 	else if (strcmp(command, "userlist") == 0)
 	{
 		int page = root["page"];
-		sendUserList(page, incomingMessage->client);
+		if (ESP.getMaxFreeBlockSize() < LOW_HEAP_BLOCK) // keep the memory for the door, the page asks again
+			client->text(String("{\"command\":\"result\",\"resultof\":\"userlist\",\"page\":") + page + ",\"result\":false}");
+		else
+			sendUserList(page, client);
 	}
 	else if (strcmp(command, "status") == 0)
 	{
@@ -99,17 +116,22 @@ void ICACHE_FLASH_ATTR processWsMessage(WsMessage *incomingMessage)
 	{
 		formatreq = true;
 	}
-	else if (strcmp(command, "geteventlog") == 0)
+	else if (strcmp(command, "getlivelog") == 0)
 	{
-		int page = root["page"];
-		const char *xfileName = root["filename"];
-		sendEventLog(page, xfileName, client);
+		sendLiveLog(root, client);
 	}
-	else if (strcmp(command, "getlatestlog") == 0)
+	else if (strcmp(command, "cancellogpage") == 0)
 	{
-		int page = root["page"];
-		const char *xfileName = root["filename"];
-		sendLatestLog(page, xfileName, client);
+		logCancelRequest(root["requestid"] | 0UL);
+	}
+	else if (strcmp(command, "getlogpage") == 0)
+	{
+		if (logRequestCancelled(root["requestid"] | 0UL))
+			; // the browser gave up on this one
+		else if (ESP.getMaxFreeBlockSize() < LOW_HEAP_BLOCK)
+			client->text(String("{\"command\":\"logpage\",\"requestid\":") + (unsigned long)(root["requestid"] | 0) + ",\"result\":false}");
+		else
+			sendLogPage(root, client);
 	}
 	else if (strcmp(command, "listfiles") == 0)
 	{
@@ -188,6 +210,13 @@ void ICACHE_FLASH_ATTR processWsMessage(WsMessage *incomingMessage)
 		time_t t = root["epoch"];
 		epoch = t;
 		lastNTPepoch = t;
+		lastNTPSync = millis();
+		struct timeval tv = {t, 0};
+		settimeofday(&tv, nullptr); // keep time() in step, otherwise the next sync pass reverts the manual time
+		clockSynced = true;
+		clockFromFlash = false;
+		bool saved = saveClock();
+		liveLog(String("Time set from browser: ") + String((unsigned long)t) + (saved ? ", saved to flash" : ", flash write failed (kept in RTC memory)"));
 		sendTime(client);
 	}
 	else if (strcmp(command, "getconf") == 0)
@@ -226,8 +255,11 @@ void ICACHE_FLASH_ATTR onWsEvent(AsyncWebSocket *server, AsyncWebSocketClient *c
 		{
 			//the whole message is in a single frame and we got all of it's data
 			client->_tempObject = malloc(info->len);
-			memcpy((uint8_t *)(client->_tempObject), data, len);
-			addWsMessageToQueue(client, info->len + 1);
+			if (client->_tempObject != NULL) // low heap: drop the request, the page retries it
+			{
+				memcpy((uint8_t *)(client->_tempObject), data, len);
+				addWsMessageToQueue(client, info->len + 1);
+			}
 		}
 		else
 		{
@@ -256,10 +288,21 @@ void ICACHE_FLASH_ATTR onWsEvent(AsyncWebSocket *server, AsyncWebSocketClient *c
 
 void processWsQueue()
 {
-	while (wsMessageQueue != NULL)
+	// One message per pass of loop(): the card reader and the relays run between two portal requests,
+	// so a burst of requests (a page loading its users, the browser retrying) cannot hold the door up.
+	if (wsMessageQueue != NULL)
 	{
 		WsMessage *messageToProcess = wsMessageQueue;
 		wsMessageQueue = messageToProcess->nextMessage;
+		wsLastCommand[0] = 0;
+		unsigned long started = millis();
 		processWsMessage(messageToProcess);
+		unsigned long took = millis() - started;
+		// the page polls the live log and status all the time: only note those when they are slow
+		bool chatty = strcmp(wsLastCommand, "getlivelog") == 0 || strcmp(wsLastCommand, "status") == 0 || strcmp(wsLastCommand, "gettime") == 0;
+		if (!chatty)
+			lastPortalActivity = millis();
+		if (wsLastCommand[0] && (!chatty || took >= 100))
+			liveLog(String("WS ") + wsLastCommand + ", " + String(took) + " ms");
 	}
 }

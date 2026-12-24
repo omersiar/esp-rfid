@@ -1,3 +1,50 @@
+#define ALL_HOURS_OPEN 0xFFFFFFUL
+
+// anything but exactly 42 hex digits leaves the role open all day, like a missing opening hours entry
+void ICACHE_FLASH_ATTR loadRoleHours(const char *text, uint32_t hours[7])
+{
+	bool valid = strlen(text) == 42;
+	for (int d = 0; valid && d < 7; d++)
+	{
+		char day[7];
+		memcpy(day, text + d * 6, 6);
+		day[6] = 0;
+		char *endPtr;
+		hours[d] = strtoul(day, &endPtr, 16);
+		valid = *endPtr == 0;
+	}
+	for (int d = 0; !valid && d < 7; d++)
+		hours[d] = ALL_HOURS_OPEN;
+}
+
+// The settings that are only read when they are used (card scan, timers), so a changed value can
+// take effect without a restart. Called at boot and again when the portal saves with "live":true.
+void ICACHE_FLASH_ATTR applyLiveConfig(JsonObject general, JsonObject ntp)
+{
+	for (int d = 0; d < 7; d++)
+	{
+		// every day needs exactly 24 flags, anything else would index past the string
+		const char *day = general["openinghours"][d] | "";
+		free(config.openingHours[d]); // NULL at boot, the previous copy on a live change
+		config.openingHours[d] = strdup(strlen(day) == 24 ? day : "111111111111111111111111");
+	}
+	// courier and resident schedules: 7 days of 6 hex digits (24 bits, bit h = hour h), Monday first
+	loadRoleHours(general["openinghoursCourier"] | "", config.courierHours);
+	loadRoleHours(general["openinghoursResident"] | "", config.residentHours);
+	if (general.containsKey("logdays"))
+	{
+		config.logRetentionDays = general["logdays"];
+	}
+	if (general.containsKey("logmaxkb"))
+	{
+		config.logMaxKB = general["logmaxkb"];
+	}
+	config.ntpInterval = ntp["interval"];
+	config.ntpRequireConfirm = ntp["requireconfirm"] | false;
+	nextLogAgeCheck = 0; // run the retention checks again soon with the new limits
+	nextLogSizeCheck = 0;
+}
+
 bool ICACHE_FLASH_ATTR loadConfiguration(Config &config)
 {
 	File configFile = SPIFFS.open("/config.json", "r");
@@ -11,7 +58,7 @@ bool ICACHE_FLASH_ATTR loadConfiguration(Config &config)
 	size_t size = configFile.size();
 	std::unique_ptr<char[]> buf(new char[size]);
 	configFile.readBytes(buf.get(), size);
-	DynamicJsonDocument json(2048);
+	DynamicJsonDocument json(3072);
 	auto error = deserializeJson(json, buf.get(), size);
 	if (error)
 	{
@@ -61,6 +108,16 @@ bool ICACHE_FLASH_ATTR loadConfiguration(Config &config)
 		if (config.doorbellpin != 255)
 		{
 			pinMode(config.doorbellpin, INPUT);
+		}
+	}
+
+	if (hardware.containsKey("accessgrantedpin"))
+	{
+		config.accessgrantedpin = hardware["accessgrantedpin"];
+		if (config.accessgrantedpin != 255)
+		{
+			pinMode(config.accessgrantedpin, OUTPUT);
+			digitalWrite(config.accessgrantedpin, LEDoff);
 		}
 	}
 
@@ -177,8 +234,9 @@ bool ICACHE_FLASH_ATTR loadConfiguration(Config &config)
 	{
 		config.ntpServer = strdup(ntp["server"]);
 	}
-	config.ntpInterval = ntp["interval"];
-	
+	else
+		config.ntpServer = strdup("gateway");
+
 	// support for old config
 	if (ntp.containsKey("timezone"))
 	{
@@ -202,9 +260,10 @@ bool ICACHE_FLASH_ATTR loadConfiguration(Config &config)
 		config.tzInfo = (char *) malloc(strlen(ntp["tzinfo"]) * sizeof(char));
 		config.tzInfo = strdup(ntp["tzinfo"]);
 	}
-	configTime(0, 0, config.ntpServer);
+	applyNtpServer();
 	// See https://github.com/nayarsystems/posix_tz_db/blob/master/zones.csv for Timezone codes for your region
 	setenv("TZ", config.tzInfo, 1);
+	tzset();
 
 	config.activateTime[0] = hardware["rtime"];
 	config.lockType[0] = hardware["ltype"];
@@ -296,17 +355,7 @@ bool ICACHE_FLASH_ATTR loadConfiguration(Config &config)
 
 	ws.setAuthentication("admin", config.httpPass);
 
-	for (int d = 0; d < 7; d++)
-	{
-		if (general.containsKey("openinghours"))
-		{
-			config.openingHours[d] = strdup(general["openinghours"][d].as<const char *>());
-		}
-		else
-		{
-			config.openingHours[d] = strdup("111111111111111111111111");
-		}
-	}
+	applyLiveConfig(general, ntp);
 
 	config.mqttEnabled = mqtt["enabled"] == 1;
 

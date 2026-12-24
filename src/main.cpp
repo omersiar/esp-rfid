@@ -71,7 +71,6 @@ bool deactivateRelay[MAX_NUM_RELAYS] = {false, false, false, false};
 AsyncMqttClient mqttClient;
 Ticker mqttReconnectTimer;
 Ticker wifiReconnectTimer;
-Ticker wsMessageTicker;
 WiFiEventHandler wifiDisconnectHandler, wifiConnectHandler, wifiOnStationModeGotIPHandler;
 Bounce openLockButton;
 
@@ -99,18 +98,27 @@ unsigned long nextbeat = 0;
 time_t epoch;
 time_t lastNTPepoch;
 unsigned long lastNTPSync = 0;
+bool clockFromFlash = false; // time restored from the saved copy, not confirmed by NTP or the browser yet
+bool clockSynced = false; // true once NTP or the browser has set a plausible time
+unsigned long nextClockSave = 0; // uptime seconds
 unsigned long openDoorMillis = 0;
 unsigned long previousLoopMillis = 0;
 unsigned long previousMillis = 0;
 bool shouldReboot = false;
 tm timeinfo;
 unsigned long uptimeSeconds = 0;
+// When the door was last used (card scan, open button) and the portal last did real work. Background
+// jobs such as log pruning wait for both to be quiet, so a guest's tag is never queued behind them.
+unsigned long lastDoorActivity = 0;
+unsigned long lastPortalActivity = 0;
 unsigned long wifiPinBlink = millis();
 unsigned long wiFiUptimeMillis = 0;
 
+#include <coredecls.h> // settimeofday_cb
 #include "led.esp"
 #include "beeper.esp"
 #include "log.esp"
+#include "livelog.esp"
 #include "mqtt.esp"
 #include "helpers.esp"
 #include "wsResponses.esp"
@@ -124,6 +132,7 @@ unsigned long wiFiUptimeMillis = 0;
 
 void ICACHE_FLASH_ATTR setup()
 {
+	liveLogInit();
 #ifdef DEBUG
 	Serial.begin(115200);
 	Serial.println();
@@ -168,43 +177,32 @@ void ICACHE_FLASH_ATTR setup()
 	}
 
 	bool configured = false;
-	configured = loadConfiguration(config);
+	configured = loadConfiguration(config); // first: configTime() there sets the SNTP time zone to 0, which restoreClock() relies on
+	restoreClock();
+	// restoreClock()'s own settimeofday() fires the callback too, a moment later: that first call is not NTP
+	static bool skipRestoreCall = clockFromFlash;
+	settimeofday_cb([]() {
+		if (skipRestoreCall)
+			skipRestoreCall = false;
+		else
+			timeConfirmed = true;
+	});
 	setupMqtt();
 	setupWebServer();
 	setupWifi(configured);
-	writeEvent("INFO", "sys", "System setup completed, running", "");
+	// boot reason and heap in the event log, so a reboot loop shows up without the Status page
+	stallReportAfterRestart();
+	writeEvent("INFO", "sys", "System setup completed, running", ESP.getResetReason() + ", heap " + ESP.getFreeHeap());
+	stallGuardStart();
 }
 
-void ICACHE_RAM_ATTR loop()
+// Drives the relays. Called from loop() and straight after an access decision in rfidLoop(), so the
+// strike is energised before the slow part (log write to flash, MQTT, beeper). It used to run only
+// at the end of loop(), after all of that.
+// The pin is switched first and MQTT told afterwards, and time comes from millis() here because the
+// loop's cached currentMillis is older than previousMillis when called twice in one pass.
+void handleRelays()
 {
-	currentMillis = millis();
-	deltaTime = currentMillis - previousLoopMillis;
-	uptimeSeconds = currentMillis / 1000;
-	previousLoopMillis = currentMillis;
-	
-	trySyncNTPtime(10);
-
-	openLockButton.update();
-	if (config.openlockpin != 255 && openLockButton.fell())
-	{
-		writeLatest(" ", "Button", 1);
-		mqttPublishAccess(epoch, "true", "Always", "Button", " ", " ");
-		activateRelay[0] = true;
-		beeperValidAccess();
-		// TODO: handle other relays
-	}
-
-	ledWifiStatus();
-	ledAccessDeniedOff();
-	beeperBeep();
-	doorStatus();
-	doorbellStatus();
-
-	if (currentMillis >= cooldown)
-	{
-		rfidLoop();
-	}
-
 	for (int currentRelay = 0; currentRelay < config.numRelays; currentRelay++)
 	{
 		if (config.lockType[currentRelay] == LOCKTYPE_CONTINUOUS) // Continuous relay mode
@@ -213,23 +211,25 @@ void ICACHE_RAM_ATTR loop()
 			{
 				if (digitalRead(config.relayPin[currentRelay]) == !config.relayType[currentRelay]) // currently OFF, need to switch ON
 				{
-					mqttPublishIo("lock" + String(currentRelay), "UNLOCKED");
 #ifdef DEBUG
 					Serial.print("mili : ");
 					Serial.println(millis());
 					Serial.printf("activating relay %d now\n", currentRelay);
 #endif
 					digitalWrite(config.relayPin[currentRelay], config.relayType[currentRelay]);
+					liveLog("Relay " + String(currentRelay + 1) + " unlocked");
+mqttPublishIo("lock" + String(currentRelay), "UNLOCKED");
 				}
 				else // currently ON, need to switch OFF
 				{
-					mqttPublishIo("lock" + String(currentRelay), "LOCKED");
 #ifdef DEBUG
 					Serial.print("mili : ");
 					Serial.println(millis());
 					Serial.printf("deactivating relay %d now\n", currentRelay);
 #endif
 					digitalWrite(config.relayPin[currentRelay], !config.relayType[currentRelay]);
+					liveLog("Relay " + String(currentRelay + 1) + " locked");
+mqttPublishIo("lock" + String(currentRelay), "LOCKED");
 				}
 				activateRelay[currentRelay] = false;
 			}
@@ -238,7 +238,6 @@ void ICACHE_RAM_ATTR loop()
 		{
 			if (activateRelay[currentRelay])
 			{
-				mqttPublishIo("lock" + String(currentRelay), "UNLOCKED");
 #ifdef DEBUG
 				Serial.print("mili : ");
 				Serial.println(millis());
@@ -248,24 +247,62 @@ void ICACHE_RAM_ATTR loop()
 				previousMillis = millis();
 				activateRelay[currentRelay] = false;
 				deactivateRelay[currentRelay] = true;
+				liveLog("Relay " + String(currentRelay + 1) + " unlocked");
+mqttPublishIo("lock" + String(currentRelay), "UNLOCKED");
 			}
-			else if ((currentMillis - previousMillis >= config.activateTime[currentRelay]) && (deactivateRelay[currentRelay]))
+			else if (deactivateRelay[currentRelay] && (millis() - previousMillis >= config.activateTime[currentRelay]))
 			{
-				mqttPublishIo("lock" + String(currentRelay), "LOCKED");
 #ifdef DEBUG
-				Serial.println(currentMillis);
-				Serial.println(previousMillis);
-				Serial.println(config.activateTime[currentRelay]);
-				Serial.println(activateRelay[currentRelay]);
 				Serial.println("deactivate relay after this");
 				Serial.print("mili : ");
 				Serial.println(millis());
 #endif
 				digitalWrite(config.relayPin[currentRelay], !config.relayType[currentRelay]);
 				deactivateRelay[currentRelay] = false;
+				liveLog("Relay " + String(currentRelay + 1) + " locked");
+mqttPublishIo("lock" + String(currentRelay), "LOCKED");
 			}
 		}
 	}
+}
+
+void ICACHE_RAM_ATTR loop()
+{
+	loopHeartbeat = millis();
+	currentMillis = millis();
+	deltaTime = currentMillis - previousLoopMillis;
+	uptimeSeconds = currentMillis / 1000;
+	previousLoopMillis = currentMillis;
+	liveLogTick(deltaTime);
+	
+	ntpServerTick();
+	trySyncNTPtime(10);
+	clockSaveTick();
+
+	openLockButton.update();
+	if (config.openlockpin != 255 && openLockButton.fell())
+	{
+		lastDoorActivity = millis();
+		writeLatest(" ", "Button", 1);
+		mqttPublishAccess(epoch, "true", "Always", "Button", " ", " ");
+		activateRelay[0] = true;
+		beeperValidAccess();
+		// TODO: handle other relays
+	}
+
+	ledWifiStatus();
+	ledAccessDeniedOff();
+	ledAccessGrantedOff();
+	beeperBeep();
+	doorStatus();
+	doorbellStatus();
+
+	if (currentMillis >= cooldown)
+	{
+		rfidLoop();
+	}
+
+	handleRelays();
 	if (formatreq)
 	{
 #ifdef DEBUG
@@ -286,6 +323,8 @@ void ICACHE_RAM_ATTR loop()
 	if (shouldReboot)
 	{
 		writeEvent("INFO", "sys", "System is going to reboot", "");
+		flushEventQueue(true);
+		saveClock();
 		SPIFFS.end();
 		ESP.restart();
 	}
@@ -327,6 +366,10 @@ void ICACHE_RAM_ATTR loop()
 	}
 
 	processWsQueue();
+
+	// Automatic log pruning is switched off: rewriting or deleting a big log file blocked this loop (no card
+	// reads) until the device was power cycled, leaving .tmp files behind. Logs are trimmed by hand under Log Maintenance.
+	flushEventQueue();
 
 	// clean unused websockets
 	ws.cleanupClients();

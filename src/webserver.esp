@@ -14,6 +14,7 @@ void ICACHE_FLASH_ATTR setupWebServer() {
 			return;
 		}
 		if (!index) {
+			firmwareUpdating = true;
 			writeEvent("INFO", "updt", "Firmware update started", filename.c_str());
 			Update.runAsync(true);
 			if (!Update.begin((ESP.getFreeSketchSpace() - 0x1000) & 0xFFFFF000)) {
@@ -32,6 +33,7 @@ void ICACHE_FLASH_ATTR setupWebServer() {
 			}
 		}
 		if (final) {
+			firmwareUpdating = false;
 			if (Update.end(true)) {
 				writeEvent("INFO", "updt", "Firmware update is finished", "");
 #ifdef DEBUG
@@ -49,6 +51,21 @@ void ICACHE_FLASH_ATTR setupWebServer() {
 	server.on("/fonts/glyphicons-halflings-regular.woff", HTTP_GET, [](AsyncWebServerRequest *request) {
 		AsyncWebServerResponse *response = request->beginResponse_P(200, "font/woff", glyphicons_halflings_regular_woff_gz, glyphicons_halflings_regular_woff_gz_len);
 		response->addHeader("Content-Encoding", "gzip");
+		request->send(response);
+	});
+	// whole log file for the Download buttons, the portal pages through the log instead
+	server.on("/logdata", HTTP_GET, [](AsyncWebServerRequest *request) {
+		if (!request->authenticate(httpUsername, config.httpPass))
+			return request->requestAuthentication();
+		if (!request->hasParam("filename"))
+			return request->send(400, "text/plain", "Missing filename");
+		String filename = request->getParam("filename")->value();
+		if (!isLogFileName(filename))
+			return request->send(400, "text/plain", "Invalid log filename");
+		if (!SPIFFS.exists(filename))
+			return request->send(200, "text/plain", "");
+		AsyncWebServerResponse *response = request->beginResponse(SPIFFS, filename, "text/plain");
+		response->addHeader("Cache-Control", "no-store");
 		request->send(response);
 	});
 	server.on("/css/required.css", HTTP_GET, [](AsyncWebServerRequest *request) {

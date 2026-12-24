@@ -1,3 +1,5 @@
+void handleRelays(); // defined in main.cpp, runs the relays
+
 int accountType;
 int accountTypes[MAX_NUM_RELAYS];
 String currentInput = "";
@@ -29,6 +31,7 @@ enum RfidProcessingStates
 	cancelled
 };
 
+bool doorReleased = false; // set while a card or PIN is processed: some relay is going to open
 RfidStates rfidState = waitingRfid;
 RfidProcessingStates processingState = waitingProcessing;
 
@@ -316,10 +319,48 @@ void pinCodeRead()
 	}
 }
 
-int weekdayFromMonday(int weekdayFromSunday) {
-	// we expect weeks starting from Sunday equals to 1
-	// we return week day starting from Monday equals to 0
-	return ( weekdayFromSunday + 5 ) % 7;
+// struct tm counts days from Sunday (0), the opening hours table starts on Monday (0)
+int weekdayFromMonday(int tmWday) {
+	return (tmWday + 6) % 7;
+}
+
+// Always, Courier and Resident are the timed roles, each with its own opening hours. Admin and
+// Disabled are not timed: Admin ignores the hours and Disabled never opens.
+bool isTimedRole(int type) {
+	return type == ACCESS_GRANTED || type == ACCESS_COURIER || type == ACCESS_RESIDENT;
+}
+
+// Timed roles (Courier, Resident) need a set clock (checked by the caller); Admin is never timed.
+bool roleOpenNow(int type, const struct tm &localNow) {
+	if (config.ntpRequireConfirm && clockFromFlash)
+		return false; // restored clock, NTP has not confirmed it yet
+	int day = weekdayFromMonday(localNow.tm_wday);
+	switch (type)
+	{
+	case ACCESS_GRANTED:
+		return config.openingHours[day][localNow.tm_hour] == '1';
+	// no valid time (clock not set after a boot) means the hours cannot be checked, so stay closed
+	case ACCESS_COURIER:
+		return epoch >= (time_t)LOG_VALID_EPOCH && ((config.courierHours[day] >> localNow.tm_hour) & 1);
+	case ACCESS_RESIDENT:
+		return epoch >= (time_t)LOG_VALID_EPOCH && ((config.residentHours[day] >> localNow.tm_hour) & 1);
+	}
+	return false;
+}
+
+const char *roleName(int type) {
+	switch (type)
+	{
+	case ACCESS_COURIER:
+		return "Courier";
+	case ACCESS_RESIDENT:
+		return "Resident";
+	case ACCESS_ADMIN:
+		return "Admin";
+	case ACCESS_DENIED:
+		return "Disabled";
+	}
+	return "Always";
 }
 
 
@@ -411,20 +452,27 @@ void rfidProcess()
 	Serial.print("'");
 #endif
 
-	if (accountType == ACCESS_GRANTED)
+	// weekday and hour must come from the same local time. TimeLib weekday(epoch) is UTC,
+	// which picked the wrong day for every evening hour west of Greenwich.
+	struct tm localNow;
+	time_t nowT = epoch;
+	localtime_r(&nowT, &localNow);
+
+	if (isTimedRole(accountType))
 	{
 		/*
 		 *  Normal user - relay but no admin access
 		 */
-		unsigned long validSinceL = json["validsince"];
-		unsigned long validUntilL = json["validuntil"];
-		unsigned long nowL = epoch;
-		int hourTz = timeinfo.tm_hour;
-
+		// dates are signed seconds since 1970: a date before 1970 was stored as an unsigned wrap (-86400 as 4294880896),
+		// which read as a date in the far future and refused the user for good
+		long long validSinceL = (int32_t)(uint32_t)(json["validsince"] | 0UL);
+		long long validUntilL = (int32_t)(uint32_t)(json["validuntil"] | 0UL);
+		long long nowL = (long long)epoch;
 		if (validUntilL < nowL || validSinceL > nowL)
 		{
+			liveLog("Expired check: clock " + String((long)nowL) + ", valid " + String((long)validSinceL) + ".." + String((long)validUntilL));
 			processingState = expired;
-		} else if (config.openingHours[weekdayFromMonday(weekday(epoch))][hourTz] != '1')
+		} else if (!roleOpenNow(accountType, localNow))
 		{
 			processingState = notValid;
 		} else
@@ -464,19 +512,31 @@ void rfidProcess()
 			}
 
 			// Enable activation if permissions are correct
-			activateRelay[currentRelay] = (accountTypes[currentRelay] == ACCESS_GRANTED);
+			// each door follows the opening hours of the role the user has on that door
+			activateRelay[currentRelay] = isTimedRole(accountTypes[currentRelay]) && roleOpenNow(accountTypes[currentRelay], localNow);
 
 			// ...except Admin, which always activates everything
 			if (processingState == validAdmin)
 			{
 				activateRelay[currentRelay] = true;
 			}
+			if (activateRelay[currentRelay])
+				doorReleased = true;
 		}
 	}
 }
 
 void rfidOutsideMessaging()
 {
+	// green keypad light only when a door was really released (a valid user outside their hours is not)
+	if (doorReleased && (processingState == valid || processingState == validAdmin))
+		ledAccessGrantedOn();
+	doorReleased = false;
+	if (processingState != waitingProcessing)
+	{
+		const char *outcome = processingState == valid ? "access granted" : processingState == validAdmin ? "admin access granted" : processingState == expired ? "expired" : processingState == wrongPincode ? "wrong pin code" : processingState == notValid ? "no access" : processingState == unknown ? "unknown card" : "cancelled";
+		liveLog("Card " + uid + " " + username + ": " + outcome);
+	}
 	if (processingState == valid)
 	{
 		ws.textAll("{\"command\":\"giveAccess\"}");
@@ -485,7 +545,7 @@ void rfidOutsideMessaging()
 #endif
 		writeLatest(uid, username, accountType, ACCESS_GRANTED);
 		if (config.numRelays == 1) {
-			mqttPublishAccess(epoch, "true", "Always", username, uid, pinCode);
+			mqttPublishAccess(epoch, "true", roleName(accountType), username, uid, pinCode);
 		} else {
 			mqttPublishAccess(epoch, "true", accountTypes, username, uid, pinCode);
 		}
@@ -573,7 +633,9 @@ void cleanRfidLoop()
 {
 	if (rfidState == waitingRfid)
 	{
-		delay(50);
+		// polled readers (SPI/serial) need this pause; Wiegand is interrupt driven and a
+		// 50 ms sleep only added to the time before the relay could react
+		delay(config.readertype == READER_WIEGAND ? 1 : 50);
 	}
 	// Keep an eye on timeout waitingProcessing for keypress
 	// Clear code and timer when timeout is reached
@@ -599,6 +661,9 @@ void rfidLoop()
 	rfidRead();
 	pinCodeRead();
 	rfidProcess();
+	if (processingState != waitingProcessing)
+		lastDoorActivity = millis();
+	handleRelays(); // unlock first, then log and notify
 	rfidOutsideMessaging();
 	cleanRfidLoop();
 }
